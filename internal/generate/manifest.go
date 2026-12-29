@@ -10,8 +10,12 @@ import (
 	"path/filepath"
 )
 
+// ownDir is the folder that holds the config and the manifest. Adapters never
+// generate into it.
+const ownDir = ".cooktuff"
+
 // manifestPath is where the manifest lives, relative to the project root.
-const manifestPath = ".cooktuff/manifest.json"
+const manifestPath = ownDir + "/manifest.json"
 
 const manifestVersion = 1
 

@@ -487,6 +487,10 @@ func TestSyncRejectsUnsafePaths(t *testing.T) {
 		{name: "project root", output: file(".", "x")},
 		{name: "symlink path that escapes", output: generate.Symlink("../escape", "x")},
 		{name: "the manifest itself", output: file(manifestPath, "x")},
+		{name: "the manifest in another letter case", output: file(".cooktuff/Manifest.json", "x")},
+		{name: "another file in the cooktuff folder", output: file(".cooktuff/notes.md", "x")},
+		{name: "the cooktuff folder in another letter case", output: file(".Cooktuff/notes.md", "x")},
+		{name: "the cooktuff folder itself", output: generate.Symlink(".cooktuff", "elsewhere")},
 		{
 			name: "symlinked parent folder that leaves the project",
 			prepare: func(t *testing.T, root, outside string) {
@@ -538,34 +542,271 @@ func TestSyncRejectsUnsafePaths(t *testing.T) {
 	}
 }
 
-func TestSyncWritesThroughSymlinkInsideProject(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "real"), 0o755); err != nil {
+func TestSyncDoesNotWriteThroughSymlinkedParent(t *testing.T) {
+	const reason = "a parent path is a symlink"
+
+	tests := []struct {
+		name   string
+		output generate.Output
+	}{
+		{name: "file that exists behind the link", output: file("alias/mine.md", "GEN")},
+		{name: "file that is absent behind the link", output: file("alias/new.md", "GEN")},
+		{name: "file in a missing folder behind the link", output: file("alias/deep/new.md", "GEN")},
+		{name: "symlink behind the link", output: generate.Symlink("alias/link", "mine.md")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, "real/mine.md", "USER")
+			link(t, root, "alias", "real")
+			before := snapshot(t, root)
+			want := []generate.Action{{Path: tt.output.Path, Op: generate.OpConflict, Reason: reason}}
+
+			for _, dryRun := range []bool{true, false} {
+				got, err := generate.Sync(root, []generate.Output{tt.output}, dryRun)
+				if err != nil {
+					t.Fatalf("Sync(dryRun=%v): %v", dryRun, err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("dryRun=%v: actions = %+v, want %+v", dryRun, got, want)
+				}
+			}
+
+			if after := snapshot(t, root); !reflect.DeepEqual(after, before) {
+				t.Errorf("disk changed: %v, was %v", after, before)
+			}
+		})
+	}
+}
+
+func TestSyncRejectsOutputInsideAnotherOutput(t *testing.T) {
+	tests := []struct {
+		name string
+		// first is synced before the case to record ownership.
+		first   []generate.Output
+		outputs []generate.Output
+		// wantInError lists both paths the message must name.
+		wantInError []string
+	}{
+		{
+			name:        "file inside a new symlink whose target holds a user file",
+			outputs:     []generate.Output{generate.Symlink("skills", "mine"), file("skills/notes.md", "GEN")},
+			wantInError: []string{`"skills/notes.md"`, `"skills"`},
+		},
+		{
+			name:        "file inside a symlink to the project root",
+			outputs:     []generate.Output{generate.Symlink("a", "."), file("a/notes.md", "GEN")},
+			wantInError: []string{`"a/notes.md"`, `"a"`},
+		},
+		{
+			name:        "file inside a tracked symlink that gets a new target",
+			first:       []generate.Output{generate.Symlink("skills", "gone")},
+			outputs:     []generate.Output{generate.Symlink("skills", "mine"), file("skills/notes.md", "GEN")},
+			wantInError: []string{`"skills/notes.md"`, `"skills"`},
+		},
+		{
+			name:        "file deep inside a symlink",
+			outputs:     []generate.Output{file("skills/deep/er/notes.md", "GEN"), generate.Symlink("skills", "mine")},
+			wantInError: []string{`"skills/deep/er/notes.md"`, `"skills"`},
+		},
+		{
+			name:        "file inside a symlink named in another letter case",
+			outputs:     []generate.Output{generate.Symlink("Skills", "mine"), file("skills/notes.md", "GEN")},
+			wantInError: []string{`"skills/notes.md"`, `"Skills"`},
+		},
+		{
+			name:        "file inside a file",
+			outputs:     []generate.Output{file("a", "GEN"), file("a/notes.md", "GEN")},
+			wantInError: []string{`"a/notes.md"`, `"a"`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, "mine/notes.md", "USER")
+			write(t, root, "notes.md", "USER")
+			if tt.first != nil {
+				mustSync(t, root, tt.first)
+			}
+			before := snapshot(t, root)
+
+			for _, dryRun := range []bool{true, false} {
+				actions, err := generate.Sync(root, tt.outputs, dryRun)
+				if err == nil {
+					t.Fatalf("Sync(dryRun=%v) succeeded with actions %+v, want an error", dryRun, actions)
+				}
+				for _, want := range tt.wantInError {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("dryRun=%v: error = %q, want it to name %s", dryRun, err, want)
+					}
+				}
+			}
+
+			if after := snapshot(t, root); !reflect.DeepEqual(after, before) {
+				t.Errorf("disk changed: %v, was %v", after, before)
+			}
+		})
+	}
+}
+
+// entryExists reports whether the folder that holds path lists its last
+// element with exactly that spelling. A plain stat cannot tell, because it
+// ignores letter case on some filesystems.
+func entryExists(t *testing.T, root, path string) bool {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(path))
+	entries, err := os.ReadDir(filepath.Dir(full))
+	if err != nil {
 		t.Fatal(err)
 	}
-	link(t, root, "alias", "real")
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == filepath.Base(full) })
+}
 
-	got := mustSync(t, root, []generate.Output{file("alias/a.md", "one")})
-
-	want := []generate.Action{{Path: "alias/a.md", Op: generate.OpCreate}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("actions = %+v, want %+v", got, want)
+func TestSyncConvergesInOneRun(t *testing.T) {
+	tests := []struct {
+		name string
+		// prepare runs before the first sync.
+		prepare func(t *testing.T, root string)
+		first   []generate.Output
+		outputs []generate.Output
+		want    []generate.Action
+		// wantDisk lists every desired output and anything that must survive.
+		wantDisk map[string]string
+	}{
+		{
+			name:     "file renamed to upper case only",
+			first:    []generate.Output{file("a.md", "x")},
+			outputs:  []generate.Output{file("A.md", "x")},
+			want:     []generate.Action{{Path: "A.md", Op: generate.OpCreate}, {Path: "a.md", Op: generate.OpDelete}},
+			wantDisk: map[string]string{"A.md": "file:x"},
+		},
+		{
+			name:     "file renamed to lower case only",
+			first:    []generate.Output{file("A.md", "x")},
+			outputs:  []generate.Output{file("a.md", "x")},
+			want:     []generate.Action{{Path: "A.md", Op: generate.OpDelete}, {Path: "a.md", Op: generate.OpCreate}},
+			wantDisk: map[string]string{"a.md": "file:x"},
+		},
+		{
+			name:     "tracked symlink replaced by a folder whose file already matches behind the link",
+			prepare:  func(t *testing.T, root string) { write(t, root, "real/a.md", "x") },
+			first:    []generate.Output{generate.Symlink("link", "real")},
+			outputs:  []generate.Output{file("link/a.md", "x")},
+			want:     []generate.Action{{Path: "link", Op: generate.OpDelete}, {Path: "link/a.md", Op: generate.OpCreate}},
+			wantDisk: map[string]string{"link": "dir", "link/a.md": "file:x", "real/a.md": "file:x"},
+		},
+		{
+			name:     "tracked file replaced by a folder with a file in it",
+			first:    []generate.Output{file("a", "x")},
+			outputs:  []generate.Output{file("a/b", "y")},
+			want:     []generate.Action{{Path: "a", Op: generate.OpDelete}, {Path: "a/b", Op: generate.OpCreate}},
+			wantDisk: map[string]string{"a": "dir", "a/b": "file:y"},
+		},
+		{
+			name:     "tracked file replaced by a deeper folder",
+			first:    []generate.Output{file("a", "x")},
+			outputs:  []generate.Output{generate.Symlink("a/b/c", "target")},
+			want:     []generate.Action{{Path: "a", Op: generate.OpDelete}, {Path: "a/b/c", Op: generate.OpCreate}},
+			wantDisk: map[string]string{"a/b/c": "symlink:target"},
+		},
 	}
-	if got := disk(t, root, "real/a.md"); got != "file:one" {
-		t.Errorf("disk real/a.md = %q, want %q", got, "file:one")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tt.prepare != nil {
+				tt.prepare(t, root)
+			}
+			mustSync(t, root, tt.first)
+
+			predicted, err := generate.Sync(root, tt.outputs, true)
+			if err != nil {
+				t.Fatalf("dry run: %v", err)
+			}
+			got := mustSync(t, root, tt.outputs)
+
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("actions = %+v, want %+v", got, tt.want)
+			}
+			if !reflect.DeepEqual(predicted, got) {
+				t.Errorf("dry run predicted %+v, the real run did %+v", predicted, got)
+			}
+			for path, want := range tt.wantDisk {
+				if got := disk(t, root, path); got != want {
+					t.Errorf("disk %s = %q, want %q", path, got, want)
+				}
+			}
+			var unchanged []generate.Action
+			var paths []string
+			for _, out := range tt.outputs {
+				if !entryExists(t, root, out.Path) {
+					t.Errorf("%s is missing after a sync without conflict", out.Path)
+				}
+				unchanged = append(unchanged, generate.Action{Path: out.Path, Op: generate.OpUnchanged})
+				paths = append(paths, out.Path)
+			}
+			if got := tracked(t, root); !slices.Equal(got, paths) {
+				t.Errorf("manifest paths = %v, want %v", got, paths)
+			}
+			manifest := disk(t, root, manifestPath)
+
+			again := mustSync(t, root, tt.outputs)
+
+			if !reflect.DeepEqual(again, unchanged) {
+				t.Errorf("second run actions = %+v, want %+v", again, unchanged)
+			}
+			if got := disk(t, root, manifestPath); got != manifest {
+				t.Errorf("second run changed the manifest: %s, was %s", got, manifest)
+			}
+		})
 	}
 }
 
 func TestSyncRejectsDuplicatePaths(t *testing.T) {
-	root := t.TempDir()
-
-	_, err := generate.Sync(root, []generate.Output{file("a.md", "one"), file("./a.md", "two")}, false)
-
-	if err == nil || !strings.Contains(err.Error(), `"a.md"`) {
-		t.Errorf("error = %v, want one that names \"a.md\"", err)
+	tests := []struct {
+		name        string
+		outputs     []generate.Output
+		wantInError []string
+	}{
+		{
+			name:        "same path written two ways",
+			outputs:     []generate.Output{file("a.md", "one"), file("./a.md", "two")},
+			wantInError: []string{`"a.md"`},
+		},
+		{
+			name:        "paths that differ only by letter case",
+			outputs:     []generate.Output{file("A.md", "one"), file("a.md", "two")},
+			wantInError: []string{`"A.md"`, `"a.md"`},
+		},
+		{
+			name:        "nested paths that differ only by letter case",
+			outputs:     []generate.Output{file("docs/Guide.md", "one"), generate.Symlink("Docs/guide.md", "x")},
+			wantInError: []string{`"docs/Guide.md"`, `"Docs/guide.md"`},
+		},
 	}
-	if got := snapshot(t, root); !reflect.DeepEqual(got, map[string]string{".": "dir"}) {
-		t.Errorf("disk = %v, want an empty project", got)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+
+			for _, dryRun := range []bool{true, false} {
+				actions, err := generate.Sync(root, tt.outputs, dryRun)
+				if err == nil {
+					t.Fatalf("Sync(dryRun=%v) succeeded with actions %+v, want an error", dryRun, actions)
+				}
+				for _, want := range tt.wantInError {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("dryRun=%v: error = %q, want it to name %s", dryRun, err, want)
+					}
+				}
+			}
+
+			if got := snapshot(t, root); !reflect.DeepEqual(got, map[string]string{".": "dir"}) {
+				t.Errorf("disk = %v, want an empty project", got)
+			}
+		})
 	}
 }
 

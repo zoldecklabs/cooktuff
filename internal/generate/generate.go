@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/zoldecklabs/cooktuff/internal/config"
@@ -101,6 +102,7 @@ const (
 	reasonEdited   = "changed since the last sync"
 	reasonOrphaned = "changed since the last sync; left in place and no longer tracked"
 	reasonBlocked  = "a parent path is not a folder"
+	reasonLinked   = "a parent path is a symlink"
 )
 
 // Sync makes the project at root hold the desired outputs and returns one
@@ -120,7 +122,125 @@ func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
 	}
 	defer r.Close() //nolint:errcheck // nothing is buffered in a root
 
+	desired, err := index(outputs)
+	if err != nil {
+		return nil, err
+	}
+	owned, manifestBytes, err := loadManifest(r)
+	if err != nil {
+		return nil, err
+	}
+
+	// Removals are decided first and applied first. Every other path is then
+	// judged against the disk as the removals leave it, so a run does not act
+	// on a state it is about to change, and the dry run predicts the real run.
+	next := maps.Clone(owned)
+	var actions []Action
+	var removed []fs.FileInfo
+	for _, p := range slices.Sorted(maps.Keys(owned)) {
+		if _, wanted := desired[p]; wanted {
+			continue
+		}
+		onDisk, err := inspect(r, p, nil)
+		if err != nil {
+			return nil, fmt.Errorf("output %q: %w", p, err)
+		}
+		switch {
+		case onDisk.exists && onDisk.record == owned[p]:
+			actions = append(actions, Action{Path: p, Op: OpDelete})
+			removed = append(removed, onDisk.info)
+		case onDisk.exists:
+			delete(next, p)
+			actions = append(actions, Action{Path: p, Op: OpConflict, Reason: reasonOrphaned})
+		default:
+			delete(next, p)
+		}
+	}
+
+	for p, out := range desired {
+		onDisk, err := inspect(r, p, removed)
+		if err != nil {
+			return nil, fmt.Errorf("output %q: %w", p, err)
+		}
+		last, tracked := owned[p]
+		ours := tracked && onDisk.exists && onDisk.record == last
+
+		a := Action{Path: p}
+		switch {
+		case onDisk.linked:
+			a.Op, a.Reason = OpConflict, reasonLinked
+		case onDisk.blocked:
+			a.Op, a.Reason = OpConflict, reasonBlocked
+		case !onDisk.exists:
+			a.Op = OpCreate
+		case onDisk.record == recordOf(out) && ours:
+			a.Op = OpUnchanged
+		case onDisk.record == recordOf(out):
+			a.Op = OpAdopt
+		case ours:
+			a.Op = OpUpdate
+		case tracked:
+			a.Op, a.Reason = OpConflict, reasonEdited
+		default:
+			a.Op, a.Reason = OpConflict, reasonForeign
+		}
+		actions = append(actions, a)
+	}
+	slices.SortFunc(actions, func(a, b Action) int { return strings.Compare(a.Path, b.Path) })
+	if dryRun {
+		return actions, nil
+	}
+
+	// The manifest is saved even when an action fails, so it always matches
+	// what was really written.
+	applyErr := apply(r, actions, desired, next)
+	if err := saveManifest(r, next, manifestBytes); err != nil {
+		return nil, errors.Join(applyErr, err)
+	}
+	if applyErr != nil {
+		return nil, applyErr
+	}
+	return actions, nil
+}
+
+// apply carries out the actions, removals first, and records each one in
+// tracked as soon as it is done.
+func apply(r *os.Root, actions []Action, desired map[string]Output, tracked map[string]record) error {
+	for _, a := range actions {
+		if a.Op != OpDelete {
+			continue
+		}
+		if err := r.Remove(filepath.FromSlash(a.Path)); err != nil {
+			return fmt.Errorf("%s %s: %w", a.Op, a.Path, err)
+		}
+		delete(tracked, a.Path)
+	}
+	for _, a := range actions {
+		out := desired[a.Path]
+		switch a.Op {
+		case OpCreate, OpUpdate:
+			if err := write(r, a.Path, out); err != nil {
+				return fmt.Errorf("%s %s: %w", a.Op, a.Path, err)
+			}
+			tracked[a.Path] = recordOf(out)
+		case OpAdopt:
+			tracked[a.Path] = recordOf(out)
+		}
+	}
+	return nil
+}
+
+// index checks the outputs and returns them by clean path. It rejects a set
+// in which two outputs could meet on disk, so that no output changes what
+// another one finds:
+//   - two paths that differ at most by letter case, which name one file on
+//     macOS and Windows;
+//   - a path inside another output. Inside a symlink it would be written
+//     through the link, over a file the run never looked at.
+func index(outputs []Output) (map[string]Output, error) {
 	desired := map[string]Output{}
+	// folded maps a path without regard to letter case to the path as given.
+	folded := map[string]string{}
 	for _, out := range outputs {
 		clean, err := cleanPath(out.Path)
 		if err != nil {
@@ -132,90 +252,26 @@ func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
 		if _, dup := desired[clean]; dup {
 			return nil, fmt.Errorf("output %q is generated more than once", clean)
 		}
+		if other, dup := folded[fold(clean)]; dup {
+			return nil, fmt.Errorf("outputs %q and %q differ only by letter case", other, clean)
+		}
 		desired[clean] = out
+		folded[fold(clean)] = clean
 	}
-
-	owned, manifestBytes, err := loadManifest(r)
-	if err != nil {
-		return nil, err
-	}
-
-	paths := slices.Collect(maps.Keys(desired))
-	for p := range owned {
-		if _, ok := desired[p]; !ok {
-			paths = append(paths, p)
-		}
-	}
-	slices.Sort(paths)
-
-	next := maps.Clone(owned)
-	var actions []Action
-	for _, p := range paths {
-		onDisk, err := inspect(r, p)
-		if err != nil {
-			return nil, fmt.Errorf("output %q: %w", p, err)
-		}
-		out, wanted := desired[p]
-		last, tracked := owned[p]
-		ours := tracked && onDisk.exists && onDisk.record == last
-
-		switch {
-		case !wanted && ours:
-			actions = append(actions, Action{Path: p, Op: OpDelete})
-		case !wanted:
-			delete(next, p)
-			if onDisk.exists {
-				actions = append(actions, Action{Path: p, Op: OpConflict, Reason: reasonOrphaned})
+	for key, p := range folded {
+		for parent := path.Dir(key); parent != "."; parent = path.Dir(parent) {
+			if other, ok := folded[parent]; ok {
+				return nil, fmt.Errorf("output %q lies inside output %q", p, other)
 			}
-		case onDisk.blocked:
-			actions = append(actions, Action{Path: p, Op: OpConflict, Reason: reasonBlocked})
-		case !onDisk.exists:
-			actions = append(actions, Action{Path: p, Op: OpCreate})
-		case onDisk.record == recordOf(out) && ours:
-			actions = append(actions, Action{Path: p, Op: OpUnchanged})
-		case onDisk.record == recordOf(out):
-			actions = append(actions, Action{Path: p, Op: OpAdopt})
-		case ours:
-			actions = append(actions, Action{Path: p, Op: OpUpdate})
-		case tracked:
-			actions = append(actions, Action{Path: p, Op: OpConflict, Reason: reasonEdited})
-		default:
-			actions = append(actions, Action{Path: p, Op: OpConflict, Reason: reasonForeign})
 		}
 	}
-	if dryRun {
-		return actions, nil
-	}
+	return desired, nil
+}
 
-	// The manifest is saved even when an action fails, so it always matches
-	// what was really written.
-	var applyErr error
-	for _, a := range actions {
-		out := desired[a.Path]
-		switch a.Op {
-		case OpCreate, OpUpdate:
-			applyErr = write(r, a.Path, out)
-		case OpDelete:
-			applyErr = r.Remove(filepath.FromSlash(a.Path))
-		}
-		if applyErr != nil {
-			applyErr = fmt.Errorf("%s %s: %w", a.Op, a.Path, applyErr)
-			break
-		}
-		switch a.Op {
-		case OpCreate, OpUpdate, OpAdopt:
-			next[a.Path] = recordOf(out)
-		case OpDelete:
-			delete(next, a.Path)
-		}
-	}
-	if err := saveManifest(r, next, manifestBytes); err != nil {
-		return nil, errors.Join(applyErr, err)
-	}
-	if applyErr != nil {
-		return nil, applyErr
-	}
-	return actions, nil
+// fold returns p in a form that is equal for paths that differ only by letter
+// case.
+func fold(p string) string {
+	return strings.ToLower(p)
 }
 
 // cleanPath returns the normal form of a project-relative path, or an error
@@ -225,8 +281,8 @@ func cleanPath(p string) (string, error) {
 	if p == "" || clean == "." || !filepath.IsLocal(filepath.FromSlash(clean)) {
 		return "", errors.New("path must be relative and inside the project")
 	}
-	if clean == manifestPath {
-		return "", errors.New("path is reserved for the manifest")
+	if first, _, _ := strings.Cut(fold(clean), "/"); first == ownDir {
+		return "", errors.New("path is reserved for cooktuff")
 	}
 	return clean, nil
 }
@@ -254,38 +310,75 @@ type diskState struct {
 	exists bool
 	// blocked means a parent of the path exists and is not a folder.
 	blocked bool
+	// linked means a parent of the path is a symlink.
+	linked bool
 	// record is zero for anything that is not a regular file or a symlink,
 	// so it never equals a manifest or desired record.
 	record record
+	// info identifies what is at the path when it exists.
+	info fs.FileInfo
 }
 
-func inspect(r *os.Root, p string) (diskState, error) {
+// inspect reports what a run finds at p once it has removed the files in
+// removed. It looks at every folder on the way and stops at the first one
+// that is missing, removed, or not a real folder.
+//
+// Removed files are told apart by identity, not by name, because the
+// filesystem decides whether "a.md" and "A.md" are one file.
+func inspect(r *os.Root, p string, removed []fs.FileInfo) (diskState, error) {
 	name := filepath.FromSlash(p)
-	info, err := r.Lstat(name)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return diskState{}, nil
-	case errors.Is(err, syscall.ENOTDIR):
-		return diskState{blocked: true}, nil
-	case err != nil:
-		return diskState{}, err
+	for end := 0; end < len(p); {
+		if next := strings.IndexByte(p[end+1:], '/'); next >= 0 {
+			end += 1 + next
+		} else {
+			end = len(p)
+		}
+		info, err := r.Lstat(name[:end])
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return diskState{}, nil
+		case errors.Is(err, syscall.ENOTDIR):
+			return diskState{blocked: true}, nil
+		case err != nil:
+			return diskState{}, err
+		}
+		if slices.ContainsFunc(removed, func(gone fs.FileInfo) bool { return os.SameFile(gone, info) }) {
+			return diskState{}, nil
+		}
+		if end == len(p) {
+			return inspectLast(r, name, info)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			// Looking through the link makes the root refuse one that leaves
+			// the project, which fails the run instead of reporting a conflict.
+			if _, err := r.Lstat(name); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				return diskState{}, err
+			}
+			return diskState{linked: true}, nil
+		}
+		if !info.IsDir() {
+			return diskState{blocked: true}, nil
+		}
 	}
+	return diskState{}, nil
+}
 
+func inspectLast(r *os.Root, name string, info fs.FileInfo) (diskState, error) {
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
 		target, err := r.Readlink(name)
 		if err != nil {
 			return diskState{}, err
 		}
-		return diskState{exists: true, record: record{Kind: KindSymlink, Hash: hash([]byte(target))}}, nil
+		return diskState{exists: true, info: info, record: record{Kind: KindSymlink, Hash: hash([]byte(target))}}, nil
 	case info.Mode().IsRegular():
 		content, err := r.ReadFile(name)
 		if err != nil {
 			return diskState{}, err
 		}
-		return diskState{exists: true, record: record{Kind: KindFile, Hash: hash(content)}}, nil
+		return diskState{exists: true, info: info, record: record{Kind: KindFile, Hash: hash(content)}}, nil
 	}
-	return diskState{exists: true}, nil
+	return diskState{exists: true, info: info}, nil
 }
 
 // write puts out at p. It builds the output under a temporary name and renames
