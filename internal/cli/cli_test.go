@@ -11,7 +11,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	usage := "Usage: cooktuff <command>\n\nCommands:\n  config    Show the effective configuration and where it comes from\n  detect    Report installed harnesses and existing setup\n  sync      Write the files that harnesses read\n  update    Show newer releases and how to update\n  version   Print the version\n"
+	usage := "Usage: cooktuff <command>\n\nCommands:\n  config    Show the effective configuration and where it comes from\n  detect    Report installed harnesses and existing setup\n  init      Create the project configuration\n  sync      Write the files that harnesses read\n  update    Show newer releases and how to update\n  version   Print the version\n"
 
 	tests := []struct {
 		name       string

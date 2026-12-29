@@ -16,6 +16,7 @@ const usage = `Usage: cooktuff <command>
 Commands:
   config    Show the effective configuration and where it comes from
   detect    Report installed harnesses and existing setup
+  init      Create the project configuration
   sync      Write the files that harnesses read
   update    Show newer releases and how to update
   version   Print the version
@@ -58,6 +59,8 @@ func Run(args []string, env Env, stdout, stderr io.Writer) (code int) {
 		return runConfig(env, stdout, stderr)
 	case "detect":
 		return runDetect(args[1:], env, stdout, stderr)
+	case "init":
+		return runInit(args[1:], env, stdout, stderr)
 	case "sync":
 		return runSync(args[1:], env, stdout, stderr)
 	case "update":

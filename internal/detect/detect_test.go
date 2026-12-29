@@ -476,3 +476,41 @@ func TestDetectEmptyResultHasNoNullInJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{".git/": "", "a/b/": ""})
+
+	check(t, "project root", detect.ProjectRoot(filepath.Join(root, "a", "b")), root)
+}
+
+func TestInstalled(t *testing.T) {
+	tests := []struct {
+		name     string
+		programs []string
+		want     []string
+	}{
+		{name: "nothing installed", want: []string{}},
+		{name: "claude only", programs: []string{"claude"}, want: []string{"claude-code"}},
+		{name: "codex only", programs: []string{"codex"}, want: []string{"codex"}},
+		{name: "both, in a fixed order", programs: []string{"codex", "claude"}, want: []string{"claude-code", "codex"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookPath := func(program string) (string, error) {
+				for _, p := range tt.programs {
+					if p == program {
+						return "/bin/" + program, nil
+					}
+				}
+				return "", exec.ErrNotFound
+			}
+
+			got := detect.Installed(lookPath)
+
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Installed() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
