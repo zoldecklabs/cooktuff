@@ -1,9 +1,12 @@
-# Brand guide
+---
+name: terminal-style
+description: How cooktuff looks and sounds in the terminal (mascot, logo, palette, animation, agent mode, voice). Load when writing or changing anything the CLI prints, such as output, messages, colors, art, or animation.
+---
 
-How cooktuff looks and sounds in the terminal. The terminal UI follows this guide.
+# Terminal style
+
+Follow this reference for everything cooktuff prints.
 `cooktuff` reads as "cook stuff", and "tuff" is slang for "cool". The tool is serious about the work and relaxed about the wording.
-
-Status: three mascot candidates are open. The owner picks one (see [Open decisions](#open-decisions)).
 
 ## Principles
 
@@ -15,46 +18,18 @@ Status: three mascot candidates are open. The owner picks one (see [Open decisio
 
 ## Mascot
 
-Three candidates. Each is 12 columns by 6 rows, drawn with the half blocks `▀` (U+2580) and `▄` (U+2584), the full block `█` (U+2588), and spaces. Each is drawn in one color, so it stays recognizable without a palette.
-
-### A. Pot
+The chef: a chef hat above a small face. 12 columns by 6 rows, drawn with the half blocks `▀` (U+2580) and `▄` (U+2584), the full block `█` (U+2588), and spaces. Draw it in one color.
 
 ```text
-   ▄▀ ▄▀    
-    ▀  ▀    
-▄▄████████▄▄
- ██▀████▀██ 
- ██▄████▄██ 
- ▀██▄▄▄▄██▀ 
-```
-
-A cooking pot with a face and two lines of steam: the thing that cooks the stuff.
-
-### B. Chef
-
-```text
- ▄▄██▄▄██▄▄ 
+ ▄▄██▄▄██▄▄
 ████████████
- ▀████████▀ 
-  ▄▄▄▄▄▄▄▄  
-  █▄████▄█  
-  ▀█▄▄▄▄█▀  
+ ▀████████▀
+  ▄▄▄▄▄▄▄▄
+  █▄████▄█
+  ▀█▄▄▄▄█▀
 ```
 
-A chef hat above a small face: the cook, not the tool.
-
-### C. Flame
-
-```text
-     █▄     
-   ▄███  ▄  
-  ██████▄██ 
- ██▀████▀██ 
- ██▄████▄██ 
-  ▀██▄▄██▀  
-```
-
-A flame with eyes: the heat under the pot, and "tuff" as in hot.
+Art lines have no trailing spaces, so lines in a block can differ in length. The renderer pads each line on the right to the block's widest line.
 
 ## Logo
 
@@ -63,13 +38,13 @@ Wordmark, 39 columns by 3 rows:
 ```text
                █     █         ▄▀▀  ▄▀▀
 ▄▀▀▀ ▄▀▀▄ ▄▀▀▄ █▄▄▀ ▀█▀▀ █  █ ▀█▀▀ ▀█▀▀
-▀▄▄▄ ▀▄▄▀ ▀▄▄▀ █ ▀▄  ▀▄▄ ▀▄▄█  █    █  
+▀▄▄▄ ▀▄▄▀ ▀▄▄▀ █ ▀▄  ▀▄▄ ▀▄▄█  █    █
 ```
 
-Compact form, one line, for terminals narrower than 40 columns:
+Compact form, one line, for terminals narrower than 40 columns. The mark is the chef hat:
 
 ```text
-▄█▄ cooktuff
+▀███▀ cooktuff
 ```
 
 The compact form is also the default header. Use the wordmark only in the init intro and in `--version` output for people.
@@ -92,7 +67,7 @@ Rules:
 - Use color for the status word or symbol, not for whole paragraphs.
 - Always pair a status color with a word: `ok`, `warning`, `error`.
 
-How contrast was checked: a script computed the WCAG 2.x contrast ratio (relative luminance formula) of each color against four backgrounds. Every color is at least 4.0:1 on pure black `#000000` and pure white `#ffffff`, and at least 3.2:1 on a typical dark theme `#1e1e1e` and a typical light theme `#fafafa`. No single color can reach 4.5:1 on both `#1e1e1e` and white, so the floor is 3:1, the WCAG minimum for large text and interface components. That is why body text keeps the terminal default.
+How contrast was checked: a script computed the WCAG 2.x contrast ratio (relative luminance formula) of each color against four backgrounds. Every color is at least 4.0:1 on pure black `#000000` and pure white `#ffffff`, and at least 3.2:1 on a typical dark theme `#1e1e1e` and a typical light theme `#fafafa`. No single color can reach 4.5:1 on both `#1e1e1e` and white, so the floor is 3:1, the WCAG minimum for large text and interface components. That is why body text keeps the terminal default. Check any new color the same way.
 
 ## Animation
 
@@ -150,12 +125,3 @@ Examples:
 | `sync` has no changes | Nothing to reheat. Everything is up to date. | `sync: up to date` |
 | `doctor` finds a warning | warning: Codex config is missing. Run `cooktuff sync` to put it back on the stove. | `doctor: warning: codex config missing` |
 | Any error | `cooktuff: read config: permission denied` | `cooktuff: read config: permission denied` |
-
-## Editing the art
-
-Art lines are padded with spaces so every line in a block has the same width. Do not strip trailing spaces inside the art code blocks. After any change, check that each block has one width.
-
-## Open decisions
-
-- Mascot: A (pot), B (chef), or C (flame). The mark in the compact logo (`▄█▄`) is a placeholder until then.
-- Primary color: Beet is proposed. Mustard orange reads more like "heat" but is then too close to the warning color.
