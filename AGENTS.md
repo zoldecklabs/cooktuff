@@ -38,6 +38,7 @@ Run test and lint before you report work as done.
 - Every change starts from an issue.
 - Branch from `main`: `type/<issue-number>-short-title`, for example `feat/12-harness-detection`.
 - One objective per pull request. The body starts with `Closes #<issue-number>`.
+- An issue that needs several pull requests is usually several issues: split it. If it stays one, only the last pull request says `Closes #<issue-number>`; the earlier ones say `Part of #<issue-number>`, because the first merged `Closes` closes the issue.
 - The pull request title is a Conventional Commit (`feat: add harness detection`). Pull requests are squash-merged, so the title becomes the commit on `main` and drives the version number.
 - Do not add AI attribution to commits or pull requests, for example `Co-Authored-By` trailers.
 - To open a pull request, use the `open-pull-request` skill.
