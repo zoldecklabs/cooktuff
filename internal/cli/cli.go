@@ -15,6 +15,7 @@ const usage = `Usage: cooktuff <command>
 
 Commands:
   config    Show the effective configuration and where it comes from
+  sync      Write the files that harnesses read
   version   Print the version
 `
 
@@ -42,6 +43,8 @@ func Run(args []string, env Env, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "config":
 		return runConfig(env, stdout, stderr)
+	case "sync":
+		return runSync(args[1:], env, stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintf(stdout, "cooktuff %s\n", version.Version)
 		return exitOK
