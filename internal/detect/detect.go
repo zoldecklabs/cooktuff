@@ -132,7 +132,7 @@ var harnessPrograms = []struct{ name, program string }{
 // else the nearest folder with .git, else workDir.
 func Detect(workDir, homeDir string, cfg config.Config, lookPath LookPathFunc, run RunFunc) Result {
 	r := Result{
-		Project:      projectRoot(workDir),
+		Project:      ProjectRoot(workDir),
 		Home:         homeDir,
 		Harnesses:    harnesses(lookPath, run),
 		Instructions: []Instruction{},
@@ -167,7 +167,10 @@ func (r *Result) roots() []root {
 	return []root{{r.Project, ScopeProject}, {r.Home, ScopeHome}}
 }
 
-func projectRoot(workDir string) string {
+// ProjectRoot returns the root of the project that contains workDir: the
+// folder that holds the cooktuff project config, else the nearest folder with
+// .git, else workDir.
+func ProjectRoot(workDir string) string {
 	if file := config.FindProject(workDir); file != "" {
 		return filepath.Dir(filepath.Dir(file))
 	}
@@ -182,6 +185,18 @@ func projectRoot(workDir string) string {
 		}
 		dir = parent
 	}
+}
+
+// Installed returns the names of the harnesses whose program lookPath finds,
+// in the order detection reports them.
+func Installed(lookPath LookPathFunc) []string {
+	names := []string{}
+	for _, hp := range harnessPrograms {
+		if _, err := lookPath(hp.program); err == nil {
+			names = append(names, hp.name)
+		}
+	}
+	return names
 }
 
 func harnesses(lookPath LookPathFunc, run RunFunc) []Harness {
