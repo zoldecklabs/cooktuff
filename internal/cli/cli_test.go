@@ -11,7 +11,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	usage := "Usage: cooktuff <command>\n\nCommands:\n  config    Show the effective configuration and where it comes from\n  detect    Report installed harnesses and existing setup\n  sync      Write the files that harnesses read\n  version   Print the version\n"
+	usage := "Usage: cooktuff <command>\n\nCommands:\n  config    Show the effective configuration and where it comes from\n  detect    Report installed harnesses and existing setup\n  sync      Write the files that harnesses read\n  update    Show newer releases and how to update\n  version   Print the version\n"
 
 	tests := []struct {
 		name       string
@@ -68,7 +68,7 @@ func TestConfigCommand(t *testing.T) {
 
 		code := cli.Run([]string{"config"}, env, &stdout, &stderr)
 
-		want := "version: 1\nharnesses: none\nmemory.location: machine\n\n" +
+		want := "version: 1\nharnesses: none\nmemory.location: machine\nupdate.check: true\n\n" +
 			"global config: " + filepath.Join(env.AppDir, "config.toml") + " (not found)\n" +
 			"project config: none\n"
 		if code != 0 || stdout.String() != want || stderr.String() != "" {
@@ -90,7 +90,7 @@ func TestConfigCommand(t *testing.T) {
 
 		code := cli.Run([]string{"config"}, env, &stdout, &stderr)
 
-		want := "version: 1\nharnesses: claude-code, codex\nmemory.location: repo\n\n" +
+		want := "version: 1\nharnesses: claude-code, codex\nmemory.location: repo\nupdate.check: true\n\n" +
 			"global config: " + global + "\n" +
 			"project config: " + project + "\n"
 		if code != 0 || stdout.String() != want || stderr.String() != "" {
