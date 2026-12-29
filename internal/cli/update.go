@@ -12,6 +12,16 @@ import (
 	"github.com/zoldecklabs/cooktuff/internal/update"
 )
 
+func init() {
+	register(command{
+		name:    "update",
+		summary: "Show newer releases and how to update",
+		run: func(_ []string, env Env, stdout, stderr io.Writer) int {
+			return runUpdate(env, stdout, stderr)
+		},
+	})
+}
+
 // noUpdateCheckVar turns the passive update check off when it is not empty.
 const noUpdateCheckVar = "COOKTUFF_NO_UPDATE_CHECK"
 

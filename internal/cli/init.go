@@ -13,6 +13,14 @@ import (
 	"github.com/zoldecklabs/cooktuff/internal/detect"
 )
 
+func init() {
+	register(command{
+		name:    "init",
+		summary: "Create the project configuration",
+		run:     runInit,
+	})
+}
+
 func runInit(args []string, env Env, stdout, stderr io.Writer) int {
 	var harnesses []string
 	memory := config.MemoryMachine

@@ -10,6 +10,14 @@ import (
 	"github.com/zoldecklabs/cooktuff/internal/generate"
 )
 
+func init() {
+	register(command{
+		name:    "sync",
+		summary: "Write the files that harnesses read",
+		run:     runSync,
+	})
+}
+
 func runSync(args []string, env Env, stdout, stderr io.Writer) int {
 	dryRun := false
 	for _, arg := range args {
