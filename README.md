@@ -22,6 +22,14 @@ The script downloads the latest release for your platform, verifies its checksum
 curl -fsSL https://raw.githubusercontent.com/zoldecklabs/cooktuff/main/install.sh | COOKTUFF_INSTALL_DIR=/usr/local/bin sh
 ```
 
+### With Go
+
+If you have Go 1.27.5 or later:
+
+```sh
+go install github.com/zoldecklabs/cooktuff/cmd/cooktuff@latest
+```
+
 ### Direct download
 
 Download the archive for your platform from the [latest release](https://github.com/zoldecklabs/cooktuff/releases/latest), check it against `checksums.txt`, and put the `cooktuff` binary in a directory on your `PATH`.
