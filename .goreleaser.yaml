@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: cooktuff
+
+builds:
+  - main: ./cmd/cooktuff
+    binary: cooktuff
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/zoldecklabs/cooktuff/internal/version.Version={{ .Version }}
+
+archives:
+  # No version in the file name, so install.sh can use the stable
+  # releases/latest/download/<name> URL without calling the GitHub API.
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  draft: true
+
+changelog:
+  # The GitHub source resolves commit authors to usernames. Pull requests are
+  # squash-merged, so each subject ends with "(#N)", which GitHub links.
+  use: github
+  sort: asc
+  abbrev: -1
+  format: "{{ .Message }}{{ if .Logins }} by {{ .Logins | englishJoin }}{{ end }}"
+  groups:
+    - title: Breaking changes
+      regexp: '^[a-z]+(\([^)]+\))?!:'
+      order: 0
+    - title: Features
+      regexp: '^feat(\([^)]+\))?:'
+      order: 1
+    - title: Fixes
+      regexp: '^fix(\([^)]+\))?:'
+      order: 2
+    - title: Other
+      order: 999
