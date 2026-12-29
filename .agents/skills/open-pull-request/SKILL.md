@@ -13,7 +13,7 @@ description: Open a pull request in this repository. Use when work on an issue i
    - `feat:` new behavior, `fix:` bug fix, `docs:`, `refactor:`, `test:`, `chore:`, `ci:`.
    - Add `!` after the type for a breaking change, and explain the break in the body.
 6. Fill in `.github/pull_request_template.md`:
-   - `Closes #<issue-number>` on the first line.
+   - `Closes #<issue-number>` on the first line. If more pull requests for the same issue will follow, write `Part of #<issue-number>` instead, so the issue stays open.
    - What changed: the behavior, not a list of files.
    - How it was checked: the commands you ran and what you observed.
    - Screenshots, recordings, or diagrams only when they help the reviewer.
