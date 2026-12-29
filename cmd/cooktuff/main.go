@@ -7,8 +7,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/zoldecklabs/cooktuff/internal/adapter/claudecode"
 	"github.com/zoldecklabs/cooktuff/internal/cli"
 	"github.com/zoldecklabs/cooktuff/internal/config"
+	"github.com/zoldecklabs/cooktuff/internal/generate"
 	"github.com/zoldecklabs/cooktuff/internal/update"
 	"github.com/zoldecklabs/cooktuff/internal/version"
 )
@@ -18,6 +20,8 @@ func main() {
 }
 
 func run() int {
+	generate.Register(claudecode.Adapter{})
+
 	workDir, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cooktuff: find working folder: %v\n", err)
