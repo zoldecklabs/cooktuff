@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the next version and stop before tagging
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  SVU: github.com/caarlos0/svu/v3@v3.4.4
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Compute next version
+        id: next
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -z "$(git tag --list 'v*')" ]; then
+            # svu starts from v0.0.0, so a history with only fixes would give v0.0.1.
+            current=none
+            next=v0.1.0
+          else
+            current=$(go run "$SVU" current)
+            # --v0 keeps the project in 0.x: a breaking change bumps the minor version.
+            next=$(go run "$SVU" next --v0)
+          fi
+          echo "Current version: $current"
+          echo "Next version: $next"
+          echo "Next version: \`$next\` (current: \`$current\`)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$next" = "$current" ]; then
+            echo "::error::No commit since $current changes the version (only feat, fix, and breaking changes do)."
+            exit 1
+          fi
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Releases are cut from main only. Run from main, or use a dry run."
+            exit 1
+          fi
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: version
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Create and push tag
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          git tag "$VERSION"
+          git push origin "$VERSION"
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
