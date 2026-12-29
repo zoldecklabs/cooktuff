@@ -1,0 +1,91 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/zoldecklabs/cooktuff/internal/config"
+	"github.com/zoldecklabs/cooktuff/internal/generate"
+)
+
+func runSync(args []string, env Env, stdout, stderr io.Writer) int {
+	dryRun := false
+	for _, arg := range args {
+		if arg != "--dry-run" {
+			fmt.Fprintf(stderr, "cooktuff: sync: unknown argument %q\n", arg)
+			return exitUsage
+		}
+		dryRun = true
+	}
+
+	paths := config.Paths{
+		Global:  config.GlobalFile(env.AppDir),
+		Project: config.FindProject(env.WorkDir),
+	}
+	if paths.Project == "" {
+		fmt.Fprintf(stderr, "cooktuff: sync needs a project: no .cooktuff/config.toml found in %s or its parents\n", env.WorkDir)
+		return exitError
+	}
+	cfg, err := config.Load(paths)
+	if err != nil {
+		fmt.Fprintf(stderr, "cooktuff: %v\n", err)
+		return exitError
+	}
+	// The project config is <root>/.cooktuff/config.toml.
+	root := filepath.Dir(filepath.Dir(paths.Project))
+
+	var outputs []generate.Output
+	var missing []string
+	for _, name := range cfg.Harnesses {
+		adapter, ok := generate.Lookup(name)
+		if !ok {
+			missing = append(missing, name)
+			continue
+		}
+		outs, err := adapter.Outputs(cfg, root)
+		if err != nil {
+			fmt.Fprintf(stderr, "cooktuff: %s: %v\n", name, err)
+			return exitError
+		}
+		outputs = append(outputs, outs...)
+	}
+
+	actions, err := generate.Sync(root, outputs, dryRun)
+	if err != nil {
+		fmt.Fprintf(stderr, "cooktuff: %v\n", err)
+		return exitError
+	}
+
+	for _, name := range missing {
+		fmt.Fprintf(stdout, "no adapter yet for %s\n", name)
+	}
+	counts := map[generate.Op]int{}
+	for _, a := range actions {
+		counts[a.Op]++
+		switch a.Op {
+		case generate.OpUnchanged:
+		case generate.OpConflict:
+			fmt.Fprintf(stdout, "%s %s: %s\n", a.Op, a.Path, a.Reason)
+		default:
+			fmt.Fprintf(stdout, "%s %s\n", a.Op, a.Path)
+		}
+	}
+
+	if counts[generate.OpUnchanged] == len(actions) {
+		fmt.Fprintln(stdout, "nothing to do")
+		return exitOK
+	}
+	var summary []string
+	for _, op := range []generate.Op{generate.OpCreate, generate.OpUpdate, generate.OpUnchanged, generate.OpAdopt, generate.OpDelete, generate.OpConflict} {
+		if counts[op] > 0 {
+			summary = append(summary, fmt.Sprintf("%s %d", op, counts[op]))
+		}
+	}
+	fmt.Fprintf(stdout, "sync: %s\n", strings.Join(summary, ", "))
+	if counts[generate.OpConflict] > 0 {
+		return exitError
+	}
+	return exitOK
+}
