@@ -24,5 +24,7 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "cooktuff: %v\n", err)
 		return 1
 	}
-	return cli.Run(os.Args[1:], cli.Env{WorkDir: workDir, AppDir: appDir}, os.Stdout, os.Stderr)
+	// Only detect needs the home folder, and it reports when there is none.
+	homeDir, _ := os.UserHomeDir()
+	return cli.Run(os.Args[1:], cli.Env{WorkDir: workDir, AppDir: appDir, HomeDir: homeDir}, os.Stdout, os.Stderr)
 }

@@ -15,6 +15,7 @@ const usage = `Usage: cooktuff <command>
 
 Commands:
   config    Show the effective configuration and where it comes from
+  detect    Report installed harnesses and existing setup
   sync      Write the files that harnesses read
   version   Print the version
 `
@@ -31,6 +32,13 @@ type Env struct {
 	WorkDir string
 	// AppDir is the per-user folder for global config and machine memory.
 	AppDir string
+	// HomeDir is the user's home folder.
+	HomeDir string
+	// LookPath finds a program on PATH. Nil means exec.LookPath.
+	LookPath func(program string) (string, error)
+	// RunProgram runs a program and returns what it printed. Nil means the
+	// program is really run.
+	RunProgram func(program string, args ...string) (string, error)
 }
 
 // Run executes the command line and returns the process exit code.
@@ -43,6 +51,8 @@ func Run(args []string, env Env, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "config":
 		return runConfig(env, stdout, stderr)
+	case "detect":
+		return runDetect(args[1:], env, stdout, stderr)
 	case "sync":
 		return runSync(args[1:], env, stdout, stderr)
 	case "version", "--version":
