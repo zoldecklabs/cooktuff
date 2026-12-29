@@ -2,11 +2,27 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/zoldecklabs/cooktuff/internal/cli"
+	"github.com/zoldecklabs/cooktuff/internal/config"
 )
 
 func main() {
-	os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run())
+}
+
+func run() int {
+	workDir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cooktuff: find working folder: %v\n", err)
+		return 1
+	}
+	appDir, err := config.AppDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cooktuff: %v\n", err)
+		return 1
+	}
+	return cli.Run(os.Args[1:], cli.Env{WorkDir: workDir, AppDir: appDir}, os.Stdout, os.Stderr)
 }
