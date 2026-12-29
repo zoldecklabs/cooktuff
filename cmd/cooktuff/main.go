@@ -3,10 +3,14 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/zoldecklabs/cooktuff/internal/cli"
 	"github.com/zoldecklabs/cooktuff/internal/config"
+	"github.com/zoldecklabs/cooktuff/internal/update"
+	"github.com/zoldecklabs/cooktuff/internal/version"
 )
 
 func main() {
@@ -26,5 +30,25 @@ func run() int {
 	}
 	// Only detect needs the home folder, and it reports when there is none.
 	homeDir, _ := os.UserHomeDir()
-	return cli.Run(os.Args[1:], cli.Env{WorkDir: workDir, AppDir: appDir, HomeDir: homeDir}, os.Stdout, os.Stderr)
+	env := cli.Env{
+		WorkDir: workDir,
+		AppDir:  appDir,
+		HomeDir: homeDir,
+		Update: &cli.Update{
+			Version:          version.Version,
+			Client:           http.DefaultClient,
+			BaseURL:          update.DefaultBaseURL,
+			Now:              time.Now,
+			Getenv:           os.Getenv,
+			StderrIsTerminal: isTerminal(os.Stderr),
+		},
+	}
+	return cli.Run(os.Args[1:], env, os.Stdout, os.Stderr)
+}
+
+// isTerminal reports whether f is a character device. That also holds for
+// /dev/null, where a notice is harmless.
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

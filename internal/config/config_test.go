@@ -30,24 +30,35 @@ func TestLoad(t *testing.T) {
 	}{
 		{
 			name: "no files gives defaults",
-			want: config.Config{Version: 1, Harnesses: nil, Memory: config.Memory{Location: "machine"}},
+			want: config.Config{Version: 1, Harnesses: nil, Memory: config.Memory{Location: "machine"}, Update: config.Update{Check: true}},
 		},
 		{
 			name:   "global only",
 			global: "harnesses = [\"codex\"]\n[memory]\nlocation = \"repo\"\n",
-			want:   config.Config{Version: 1, Harnesses: []string{"codex"}, Memory: config.Memory{Location: "repo"}},
+			want:   config.Config{Version: 1, Harnesses: []string{"codex"}, Memory: config.Memory{Location: "repo"}, Update: config.Update{Check: true}},
 		},
 		{
 			name:    "project overrides global",
 			global:  "harnesses = [\"codex\"]\n[memory]\nlocation = \"repo\"\n",
 			project: "version = 1\nharnesses = [\"claude-code\"]\n[memory]\nlocation = \"machine\"\n",
-			want:    config.Config{Version: 1, Harnesses: []string{"claude-code"}, Memory: config.Memory{Location: "machine"}},
+			want:    config.Config{Version: 1, Harnesses: []string{"claude-code"}, Memory: config.Memory{Location: "machine"}, Update: config.Update{Check: true}},
 		},
 		{
 			name:    "project keeps global values it does not set",
 			global:  "harnesses = [\"claude-code\", \"codex\"]\n",
 			project: "[memory]\nlocation = \"repo\"\n",
-			want:    config.Config{Version: 1, Harnesses: []string{"claude-code", "codex"}, Memory: config.Memory{Location: "repo"}},
+			want:    config.Config{Version: 1, Harnesses: []string{"claude-code", "codex"}, Memory: config.Memory{Location: "repo"}, Update: config.Update{Check: true}},
+		},
+		{
+			name:   "update check turned off",
+			global: "[update]\ncheck = false\n",
+			want:   config.Config{Version: 1, Memory: config.Memory{Location: "machine"}},
+		},
+		{
+			name:    "project turns update check back on",
+			global:  "[update]\ncheck = false\n",
+			project: "[update]\ncheck = true\n",
+			want:    config.Config{Version: 1, Memory: config.Memory{Location: "machine"}, Update: config.Update{Check: true}},
 		},
 	}
 
@@ -99,6 +110,8 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 		{name: "invalid memory location", content: "[memory]\nlocation = \"cloud\"\n", want: `memory.location: must be "repo" or "machine", got "cloud"`},
 		{name: "unknown harness", content: "harnesses = [\"cursor\"]\n", want: `harnesses: unknown harness "cursor" (supported: claude-code, codex)`},
 		{name: "unsupported version", content: "version = 2\n", want: "version: unsupported version 2 (this cooktuff supports 1)"},
+		{name: "update check is not a boolean", content: "[update]\ncheck = \"no\"\n", want: "parse config"},
+		{name: "unknown update field", content: "[update]\nchek = false\n", want: `unknown field "update.chek"`},
 		{name: "malformed file", content: "harnesses = [\n", want: "parse config"},
 	}
 

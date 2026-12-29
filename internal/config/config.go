@@ -42,12 +42,19 @@ type Config struct {
 	Version   int
 	Harnesses []string
 	Memory    Memory
+	Update    Update
 }
 
 // Memory configures project memory.
 type Memory struct {
 	// Location is MemoryRepo or MemoryMachine.
 	Location string
+}
+
+// Update configures the check for newer releases.
+type Update struct {
+	// Check is false when the user turned the passive check off.
+	Check bool
 }
 
 // Paths names the config files to load. An empty path is skipped.
@@ -64,11 +71,14 @@ type file struct {
 	Memory    struct {
 		Location *string `toml:"location"`
 	} `toml:"memory"`
+	Update struct {
+		Check *bool `toml:"check"`
+	} `toml:"update"`
 }
 
 // Default returns the configuration used when no file sets a value.
 func Default() Config {
-	return Config{Version: SchemaVersion, Memory: Memory{Location: MemoryMachine}}
+	return Config{Version: SchemaVersion, Memory: Memory{Location: MemoryMachine}, Update: Update{Check: true}}
 }
 
 // Load reads the global config, then the project config. A value set in the
@@ -116,6 +126,9 @@ func apply(cfg *Config, path string) error {
 			return fmt.Errorf("config %s: memory.location: must be %q or %q, got %q", path, MemoryRepo, MemoryMachine, *loc)
 		}
 		cfg.Memory.Location = *loc
+	}
+	if check := f.Update.Check; check != nil {
+		cfg.Update.Check = *check
 	}
 	return nil
 }

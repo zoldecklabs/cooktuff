@@ -17,6 +17,7 @@ Commands:
   config    Show the effective configuration and where it comes from
   detect    Report installed harnesses and existing setup
   sync      Write the files that harnesses read
+  update    Show newer releases and how to update
   version   Print the version
 `
 
@@ -39,10 +40,14 @@ type Env struct {
 	// RunProgram runs a program and returns what it printed. Nil means the
 	// program is really run.
 	RunProgram func(program string, args ...string) (string, error)
+	// Update is what the update check needs. Nil turns the check off.
+	Update *Update
 }
 
 // Run executes the command line and returns the process exit code.
-func Run(args []string, env Env, stdout, stderr io.Writer) int {
+func Run(args []string, env Env, stdout, stderr io.Writer) (code int) {
+	defer func() { noticeUpdate(args, code, env, stderr) }()
+
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return exitUsage
@@ -55,6 +60,8 @@ func Run(args []string, env Env, stdout, stderr io.Writer) int {
 		return runDetect(args[1:], env, stdout, stderr)
 	case "sync":
 		return runSync(args[1:], env, stdout, stderr)
+	case "update":
+		return runUpdate(env, stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintf(stdout, "cooktuff %s\n", version.Version)
 		return exitOK
@@ -91,7 +98,7 @@ func runConfig(env Env, stdout, stderr io.Writer) int {
 		project = paths.Project
 	}
 
-	fmt.Fprintf(stdout, "version: %d\nharnesses: %s\nmemory.location: %s\n\n", cfg.Version, harnesses, cfg.Memory.Location)
+	fmt.Fprintf(stdout, "version: %d\nharnesses: %s\nmemory.location: %s\nupdate.check: %t\n\n", cfg.Version, harnesses, cfg.Memory.Location, cfg.Update.Check)
 	fmt.Fprintf(stdout, "global config: %s\nproject config: %s\n", global, project)
 	return exitOK
 }
