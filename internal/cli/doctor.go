@@ -12,6 +12,14 @@ import (
 	"github.com/zoldecklabs/cooktuff/internal/detect"
 )
 
+func init() {
+	register(command{
+		name:    "doctor",
+		summary: "Check harness versions and the setup for known problems",
+		run:     runDoctor,
+	})
+}
+
 // Check statuses.
 const (
 	statusOK   = "ok"

@@ -14,6 +14,14 @@ import (
 	"github.com/zoldecklabs/cooktuff/internal/detect"
 )
 
+func init() {
+	register(command{
+		name:    "detect",
+		summary: "Report installed harnesses and existing setup",
+		run:     runDetect,
+	})
+}
+
 // A harness that hangs on --version must not hang detection.
 const programTimeout = 5 * time.Second
 

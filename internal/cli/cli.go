@@ -4,24 +4,31 @@ package cli
 import (
 	"fmt"
 	"io"
-	"os"
+	"maps"
+	"slices"
 	"strings"
-
-	"github.com/zoldecklabs/cooktuff/internal/config"
-	"github.com/zoldecklabs/cooktuff/internal/version"
 )
 
-const usage = `Usage: cooktuff <command>
+// command is one subcommand. Each command registers itself from its own
+// file, so adding one changes no shared code.
+type command struct {
+	name    string
+	summary string
+	run     func(args []string, env Env, stdout, stderr io.Writer) int
+}
 
-Commands:
-  config    Show the effective configuration and where it comes from
-  detect    Report installed harnesses and existing setup
-  doctor    Check harness versions and the setup for known problems
-  init      Create the project configuration
-  sync      Write the files that harnesses read
-  update    Show newer releases and how to update
-  version   Print the version
-`
+var commands = map[string]command{}
+
+func register(c command) { commands[c.name] = c }
+
+func usage() string {
+	var b strings.Builder
+	b.WriteString("Usage: cooktuff <command>\n\nCommands:\n")
+	for _, name := range slices.Sorted(maps.Keys(commands)) {
+		fmt.Fprintf(&b, "  %-9s %s\n", name, commands[name].summary)
+	}
+	return b.String()
+}
 
 const (
 	exitOK    = 0
@@ -51,60 +58,22 @@ func Run(args []string, env Env, stdout, stderr io.Writer) (code int) {
 	defer func() { noticeUpdate(args, code, env, stderr) }()
 
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, usage())
 		return exitUsage
 	}
 
 	switch args[0] {
-	case "config":
-		return runConfig(env, stdout, stderr)
-	case "detect":
-		return runDetect(args[1:], env, stdout, stderr)
-	case "doctor":
-		return runDoctor(args[1:], env, stdout, stderr)
-	case "init":
-		return runInit(args[1:], env, stdout, stderr)
-	case "sync":
-		return runSync(args[1:], env, stdout, stderr)
-	case "update":
-		return runUpdate(env, stdout, stderr)
-	case "version", "--version":
-		fmt.Fprintf(stdout, "cooktuff %s\n", version.Version)
-		return exitOK
+	case "--version":
+		args = []string{"version"}
 	case "help", "--help", "-h":
-		fmt.Fprint(stdout, usage)
+		fmt.Fprint(stdout, usage())
 		return exitOK
-	default:
-		fmt.Fprintf(stderr, "cooktuff: unknown command %q\n\n%s", args[0], usage)
+	}
+
+	c, ok := commands[args[0]]
+	if !ok {
+		fmt.Fprintf(stderr, "cooktuff: unknown command %q\n\n%s", args[0], usage())
 		return exitUsage
 	}
-}
-
-func runConfig(env Env, stdout, stderr io.Writer) int {
-	paths := config.Paths{
-		Global:  config.GlobalFile(env.AppDir),
-		Project: config.FindProject(env.WorkDir),
-	}
-	cfg, err := config.Load(paths)
-	if err != nil {
-		fmt.Fprintf(stderr, "cooktuff: %v\n", err)
-		return exitError
-	}
-
-	harnesses := "none"
-	if len(cfg.Harnesses) > 0 {
-		harnesses = strings.Join(cfg.Harnesses, ", ")
-	}
-	global := paths.Global
-	if _, err := os.Stat(global); err != nil {
-		global += " (not found)"
-	}
-	project := "none"
-	if paths.Project != "" {
-		project = paths.Project
-	}
-
-	fmt.Fprintf(stdout, "version: %d\nharnesses: %s\nmemory.location: %s\nupdate.check: %t\n\n", cfg.Version, harnesses, cfg.Memory.Location, cfg.Update.Check)
-	fmt.Fprintf(stdout, "global config: %s\nproject config: %s\n", global, project)
-	return exitOK
+	return c.run(args[1:], env, stdout, stderr)
 }
