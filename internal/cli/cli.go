@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // command is one subcommand. Each command registers itself from its own
@@ -51,6 +52,13 @@ type Env struct {
 	RunProgram func(program string, args ...string) (string, error)
 	// Update is what the update check needs. Nil turns the check off.
 	Update *Update
+	// Stdin is the standard input. Nil means there is none.
+	Stdin io.Reader
+	// StdinIsTerminal is true when a person types the standard input, so
+	// no command reads an entry body from it.
+	StdinIsTerminal bool
+	// Now is the clock that dates memory entries. Nil means time.Now.
+	Now func() time.Time
 }
 
 // Run executes the command line and returns the process exit code.
