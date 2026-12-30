@@ -1,0 +1,26 @@
+# detect finds the harness programs on PATH and reports the version each
+# one prints.
+exec cooktuff detect
+stdout '^  claude-code: not installed$'
+stdout '^  codex: not installed$'
+
+harness claude codex
+
+exec cooktuff detect
+stdout '^project: '${WORK@R}'[/\\]project$'
+stdout '^home: '${WORK@R}'[/\\]home$'
+stdout '^  claude-code: installed, version 2\.1\.300 \(Claude Code\), '${CLAUDE@R}'$'
+stdout '^  codex: installed, version codex-cli 0\.130\.0, '${CODEX@R}'$'
+! stderr .
+
+exec cooktuff detect --json
+validjson stdout
+stdout '"name": "claude-code",\n +"program": "claude",\n +"installed": true,'
+stdout '"version": "2\.1\.300 \(Claude Code\)"'
+stdout '"name": "codex",\n +"program": "codex",\n +"installed": true,'
+stdout '"version": "codex-cli 0\.130\.0"'
+! stderr .
+
+# detect only reads.
+! exists .cooktuff
+! exists .claude

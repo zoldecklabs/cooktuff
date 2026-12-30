@@ -1,0 +1,15 @@
+# Outside a project sync has nothing to work on, and doctor says how to start.
+exitcode 1 cooktuff sync
+stderr '^cooktuff: sync needs a project: no \.cooktuff/config\.toml found in '${WORK@R}'[/\\]project or its parents$'
+! stdout .
+! exists .cooktuff
+! exists .claude
+
+exec cooktuff doctor
+cmp stdout $WORK/want/doctor.txt
+! stderr .
+
+-- want/doctor.txt --
+warn  no project config found
+      fix: run cooktuff init
+doctor: 0 ok, 1 warn, 0 fail

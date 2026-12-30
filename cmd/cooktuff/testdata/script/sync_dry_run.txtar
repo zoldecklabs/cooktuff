@@ -1,0 +1,23 @@
+# A dry run reports what sync would do and writes nothing, not even the
+# manifest. It needs no symbolic links, because it creates none.
+exec cooktuff sync --dry-run
+cmp stdout $WORK/want/sync.txt
+! stderr .
+! exists .claude
+! exists .cooktuff/manifest.json
+
+exitcode 2 cooktuff sync --dry
+stderr '^cooktuff: sync: unknown argument "--dry"$'
+! stdout .
+
+-- project/.cooktuff/config.toml --
+version = 1
+harnesses = ["claude-code"]
+-- project/.agents/skills/commit/SKILL.md --
+---
+name: commit
+description: Write a commit message.
+---
+-- want/sync.txt --
+create .claude/skills
+sync: create 1

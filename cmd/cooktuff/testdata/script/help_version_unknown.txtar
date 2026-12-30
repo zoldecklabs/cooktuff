@@ -1,0 +1,32 @@
+# Help, version, and mistakes on the command line. The command list grows,
+# so only its shape and one known command are checked.
+
+exec cooktuff --help
+stdout '^Usage: cooktuff <command>\n\nCommands:\n'
+stdout '^  sync +Write the files that harnesses read$'
+! stderr .
+
+exec cooktuff help
+stdout '^Usage: cooktuff <command>\n\nCommands:\n'
+! stderr .
+
+exec cooktuff -h
+stdout '^Usage: cooktuff <command>\n\nCommands:\n'
+! stderr .
+
+# No command is a mistake: usage goes to stderr.
+exitcode 2 cooktuff
+stderr '^Usage: cooktuff <command>\n\nCommands:\n'
+! stdout .
+
+exec cooktuff version
+stdout '^cooktuff \S+\n$'
+! stderr .
+
+exec cooktuff --version
+stdout '^cooktuff \S+\n$'
+! stderr .
+
+exitcode 2 cooktuff bogus
+stderr '^cooktuff: unknown command "bogus"\n\nUsage: cooktuff <command>\n\nCommands:\n'
+! stdout .

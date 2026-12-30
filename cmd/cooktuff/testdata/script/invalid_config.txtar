@@ -1,0 +1,41 @@
+# A config with a mistake stops config and sync. The message names the file
+# and the field.
+
+# An unknown field.
+cp $WORK/unknown-field.toml .cooktuff/config.toml
+exitcode 1 cooktuff config
+stderr '^cooktuff: config '${CONFIG@R}': unknown field "color"$'
+! stdout .
+exitcode 1 cooktuff sync
+stderr '^cooktuff: config '${CONFIG@R}': unknown field "color"$'
+! stdout .
+
+# A value that is not allowed.
+cp $WORK/bad-value.toml .cooktuff/config.toml
+exitcode 1 cooktuff config
+stderr '^cooktuff: config '${CONFIG@R}': memory\.location: must be "repo" or "machine", got "cloud"$'
+! stdout .
+exitcode 1 cooktuff sync
+stderr '^cooktuff: config '${CONFIG@R}': memory\.location: must be "repo" or "machine", got "cloud"$'
+! stdout .
+
+! exists .claude
+! exists .cooktuff/manifest.json
+
+-- project/.cooktuff/config.toml --
+version = 1
+-- project/.agents/skills/commit/SKILL.md --
+---
+name: commit
+description: Write a commit message.
+---
+-- unknown-field.toml --
+version = 1
+harnesses = ["claude-code"]
+color = "red"
+-- bad-value.toml --
+version = 1
+harnesses = ["claude-code"]
+
+[memory]
+location = "cloud"
