@@ -109,7 +109,8 @@ func TestSyncCommand(t *testing.T) {
 		if got := readFile(t, filepath.Join(root, ".claude", "agents", "reviewer.md")); got != "v1\n" {
 			t.Errorf("generated file = %q, want %q", got, "v1\n")
 		}
-		if got, err := os.Readlink(filepath.Join(root, ".claude", "skills")); err != nil || got != "../.agents/skills" {
+		// Windows hands the target back with backslashes.
+		if got, err := os.Readlink(filepath.Join(root, ".claude", "skills")); err != nil || filepath.ToSlash(got) != "../.agents/skills" {
 			t.Errorf("symlink = %q, %v; want %q", got, err, "../.agents/skills")
 		}
 		manifest := readFile(t, filepath.Join(root, ".cooktuff", "manifest.json"))

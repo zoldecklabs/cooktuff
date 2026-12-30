@@ -427,9 +427,28 @@ type record struct {
 
 func recordOf(out Output) record {
 	if out.Kind == KindSymlink {
-		return record{Kind: KindSymlink, Hash: hash([]byte(out.Target))}
+		return linkRecord(slashed(out.Target, filepath.Separator))
 	}
 	return record{Kind: KindFile, Hash: hash(out.Content)}
+}
+
+// linkRecord returns the record of a symlink whose target, in slashed form,
+// is target.
+func linkRecord(target string) record {
+	return record{Kind: KindSymlink, Hash: hash([]byte(target))}
+}
+
+// slashed returns a symlink target with forward slashes, on a system whose
+// path separator is separator. Windows hands back a target with backslashes
+// whatever was written, and the manifest is shared between systems, so
+// targets are compared and hashed in this one form. Where the separator is
+// already a slash the target is returned as it is: a backslash is then part
+// of a name.
+func slashed(target string, separator rune) string {
+	if separator == '/' {
+		return target
+	}
+	return strings.ReplaceAll(target, string(separator), "/")
 }
 
 func hash(data []byte) string {
@@ -512,7 +531,7 @@ func inspectLast(r *os.Root, name string, info fs.FileInfo) (diskState, error) {
 		if err != nil {
 			return diskState{}, err
 		}
-		return diskState{exists: true, info: info, record: record{Kind: KindSymlink, Hash: hash([]byte(target))}}, nil
+		return diskState{exists: true, info: info, record: linkRecord(slashed(target, filepath.Separator))}, nil
 	case info.Mode().IsRegular():
 		content, err := r.ReadFile(name)
 		if err != nil {

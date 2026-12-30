@@ -68,7 +68,8 @@ func disk(t *testing.T, root, path string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return "symlink:" + target
+		// Windows hands the target back with backslashes.
+		return "symlink:" + filepath.ToSlash(target)
 	case info.IsDir():
 		return "dir"
 	}
