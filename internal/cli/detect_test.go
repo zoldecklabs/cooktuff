@@ -171,6 +171,10 @@ func TestDetectCommandPlain(t *testing.T) {
 			t.Fatal(err)
 		}
 		target := filepath.Join("..", ".agents", "skills")
+		// Windows needs a privilege to make a symbolic link.
+		if err := os.Symlink("target", filepath.Join(t.TempDir(), "probe")); err != nil {
+			t.Skipf("symbolic links are not available: %v", err)
+		}
 		if err := os.Symlink(target, filepath.Join(env.WorkDir, ".claude", "skills")); err != nil {
 			t.Fatal(err)
 		}

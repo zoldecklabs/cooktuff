@@ -34,8 +34,13 @@ func write(t *testing.T, root string, files map[string]string) {
 	}
 }
 
+// symlink creates a symbolic link. It skips the test where the system cannot
+// make one, such as Windows without the privilege.
 func symlink(t *testing.T, target, link string) {
 	t.Helper()
+	if err := os.Symlink("target", filepath.Join(t.TempDir(), "probe")); err != nil {
+		t.Skipf("symbolic links are not available: %v", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 		t.Fatal(err)
 	}
