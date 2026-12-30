@@ -60,7 +60,7 @@ func runSync(args []string, env Env, stdout, stderr io.Writer) int {
 		outputs = append(outputs, outs...)
 	}
 
-	actions, err := generate.Sync(root, outputs, dryRun)
+	actions, err := generate.Sync(root, outputs, generate.Claimed, dryRun)
 	if err != nil {
 		fmt.Fprintf(stderr, "cooktuff: %v\n", err)
 		return exitError

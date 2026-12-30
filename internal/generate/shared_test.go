@@ -84,6 +84,9 @@ const (
 	reasonEdited   = "changed since the last sync"
 	reasonOrphaned = "changed since the last sync; left in place and no longer tracked"
 	reasonGone     = "changed or removed since the last sync; no longer tracked"
+	reasonMissing  = "changed or removed since the last sync"
+	reasonExisted  = "existed before cooktuff; left in place and no longer tracked"
+	reasonNoClaim  = "no adapter claims it; left in place and no longer tracked"
 
 	userHook  = `{"matcher":"Edit","hooks":[{"type":"command","command":"mine"}]}`
 	ourHook   = `{"matcher":"Bash","hooks":[{"type":"command","command":"cooktuff hook pre-tool-use"}]}`
@@ -284,11 +287,11 @@ func TestSyncSharedJSON(t *testing.T) {
 			wantFile: compact(`{"list":["u1","u2"]}`),
 		},
 		{
-			name:     "only the first of several equal elements is removed",
-			first:    []generate.Part{element(`"ours"`, "list")},
-			edit:     `{"list":["ours","u","ours"]}`,
+			name:     "of several equal elements the last is removed, so the user's order stays",
+			first:    []generate.Part{element(`"X"`, "list")},
+			edit:     `{"list":["X","Y","X"]}`,
 			want:     []generate.Action{part("/list/-", generate.OpDelete, "")},
-			wantFile: compact(`{"list":["u","ours"]}`),
+			wantFile: compact(`{"list":["X","Y"]}`),
 		},
 		{
 			name:     "last element removed leaves an empty array",
@@ -321,13 +324,40 @@ func TestSyncSharedJSON(t *testing.T) {
 			wantTracked: []string{settings + " element /hooks/PreToolUse"},
 		},
 		{
-			name:        "tracked element removed by the user is appended again",
+			name:        "desired element removed by the user is a conflict and is not put back",
 			first:       []generate.Part{element(`"ours"`, "list")},
 			edit:        `{"list":["u"]}`,
 			parts:       []generate.Part{element(`"ours"`, "list")},
-			want:        []generate.Action{part("/list/-", generate.OpCreate, "")},
-			wantFile:    compact(`{"list":["u","ours"]}`),
+			want:        []generate.Action{part("/list/-", generate.OpConflict, reasonMissing)},
+			wantFile:    raw(`{"list":["u"]}`),
 			wantTracked: []string{settings + " element /list"},
+		},
+		{
+			name:        "desired element edited by the user is a conflict and gets no copy next to it",
+			first:       []generate.Part{element(`{"cmd":"x"}`, "list")},
+			edit:        `{"list":[{"cmd":"x","disabled":true}]}`,
+			parts:       []generate.Part{element(`{"cmd":"x"}`, "list")},
+			want:        []generate.Action{part("/list/-", generate.OpConflict, reasonMissing)},
+			wantFile:    raw(`{"list":[{"cmd":"x","disabled":true}]}`),
+			wantTracked: []string{settings + " element /list"},
+		},
+		{
+			name:        "desired element whose array the user removed is a conflict",
+			first:       []generate.Part{element(`"ours"`, "list")},
+			edit:        `{"user":1}`,
+			parts:       []generate.Part{element(`"ours"`, "list")},
+			want:        []generate.Action{part("/list/-", generate.OpConflict, reasonMissing)},
+			wantFile:    raw(`{"user":1}`),
+			wantTracked: []string{settings + " element /list"},
+		},
+		{
+			name:        "new element is still added while another one is in conflict",
+			first:       []generate.Part{element(`"ours"`, "list")},
+			edit:        `{"list":["ours, edited"]}`,
+			parts:       []generate.Part{element(`"ours"`, "list"), element(`"more"`, "list")},
+			want:        []generate.Action{part("/list/-", generate.OpConflict, reasonMissing), part("/list/-", generate.OpCreate, "")},
+			wantFile:    compact(`{"list":["ours, edited","more"]}`),
+			wantTracked: []string{settings + " element /list", settings + " element /list"},
 		},
 		{
 			name:     "element whose path ends at an object is a conflict",
@@ -375,7 +405,7 @@ func TestSyncSharedJSON(t *testing.T) {
 			}
 			outputs := []generate.Output{shared(tt.parts...)}
 
-			predicted, err := generate.Sync(root, outputs, true)
+			predicted, err := generate.Sync(root, outputs, claimAll, true)
 			if err != nil {
 				t.Fatalf("dry run: %v", err)
 			}
@@ -545,7 +575,7 @@ func TestSyncSharedJSONRefusesFile(t *testing.T) {
 			want := []generate.Action{part("", generate.OpConflict, tt.reason)}
 
 			for _, dryRun := range []bool{true, false} {
-				got, err := generate.Sync(root, outputs, dryRun)
+				got, err := generate.Sync(root, outputs, claimAll, dryRun)
 				if err != nil {
 					t.Fatalf("Sync(dryRun=%v): %v", dryRun, err)
 				}
@@ -728,7 +758,7 @@ func TestSyncSharedJSONDryRunChangesNothing(t *testing.T) {
 	)}
 	before := snapshot(t, root)
 
-	got, err := generate.Sync(root, outputs, true)
+	got, err := generate.Sync(root, outputs, claimAll, true)
 	if err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
@@ -761,7 +791,7 @@ func TestSyncSharedJSONDryRunChangesNothing(t *testing.T) {
 func TestSyncSharedJSONDryRunCreatesNothing(t *testing.T) {
 	root := t.TempDir()
 
-	if _, err := generate.Sync(root, []generate.Output{shared(member(`1`, "a"))}, true); err != nil {
+	if _, err := generate.Sync(root, []generate.Output{shared(member(`1`, "a"))}, claimAll, true); err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
 
@@ -940,7 +970,7 @@ func TestSyncRejectsBadSharedOutputs(t *testing.T) {
 
 			for _, dryRun := range []bool{true, false} {
 				// The safe output sorts first, so a write before validation would show.
-				actions, err := generate.Sync(root, append([]generate.Output{file("a-safe.md", "x")}, tt.outputs...), dryRun)
+				actions, err := generate.Sync(root, append([]generate.Output{file("a-safe.md", "x")}, tt.outputs...), claimAll, dryRun)
 				if err == nil {
 					t.Fatalf("Sync(dryRun=%v) succeeded with actions %+v, want an error", dryRun, actions)
 				}
@@ -970,7 +1000,7 @@ func TestSyncSharedJSONDoesNotRemoveThroughSymlink(t *testing.T) {
 	remove(t, root, ".claude")
 	link(t, root, ".claude", outside)
 
-	_, err := generate.Sync(root, []generate.Output{shared()}, false)
+	_, err := generate.Sync(root, []generate.Output{shared()}, claimAll, false)
 
 	if err == nil {
 		t.Error("Sync succeeded, want an error")
@@ -984,24 +1014,34 @@ func TestSyncSharedJSONKeepsFilePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not keep permission bits")
 	}
-	root := t.TempDir()
-	write(t, root, settings, `{"token":"secret"}`)
-	full := filepath.Join(root, filepath.FromSlash(settings))
-	if err := os.Chmod(full, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	for _, mode := range []fs.FileMode{0o600, 0o640, 0o444, 0o755} {
+		t.Run(mode.String(), func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, settings, `{"token":"secret"}`)
+			full := filepath.Join(root, filepath.FromSlash(settings))
+			if err := os.Chmod(full, mode); err != nil {
+				t.Fatal(err)
+			}
 
-	mustSync(t, root, []generate.Output{shared(member(`1`, "a"))})
+			// The file is rewritten three times: a part is added, updated, removed.
+			for _, parts := range [][]generate.Part{{member(`1`, "a")}, {member(`2`, "a")}, {}} {
+				mustSync(t, root, []generate.Output{shared(parts...)})
 
-	info, err := os.Stat(full)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Errorf("permissions = %o, want 600", got)
-	}
-	if entries, err := os.ReadDir(filepath.Dir(full)); err != nil || len(entries) != 1 {
-		t.Errorf("folder holds %v (%v), want only the settings file", entries, err)
+				info, err := os.Stat(full)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := info.Mode().Perm(); got != mode {
+					t.Errorf("permissions = %o, want %o", got, mode)
+				}
+			}
+			if got, want := disk(t, root, settings), "file:"+pretty(t, `{"token":"secret"}`); got != want {
+				t.Errorf("file = %q, want %q", got, want)
+			}
+			if entries, err := os.ReadDir(filepath.Dir(full)); err != nil || len(entries) != 1 {
+				t.Errorf("folder holds %v (%v), want only the settings file", entries, err)
+			}
+		})
 	}
 }
 
@@ -1033,7 +1073,7 @@ func TestSyncUpgradesVersion1Manifest(t *testing.T) {
 	}
 
 	// The dry run reads the old manifest and leaves it alone.
-	predicted, err := generate.Sync(root, outputs, true)
+	predicted, err := generate.Sync(root, outputs, claimAll, true)
 	if err != nil {
 		t.Fatalf("dry run: %v", err)
 	}
@@ -1160,6 +1200,8 @@ func TestSyncFailsOnBadSharedManifest(t *testing.T) {
 			shared: `{"victim.json": [{"kind": "member", "path": ["a"], "hash": "` + hashX + `"}, {"kind": "member", "path": ["a"], "hash": "sha256:00"}]}`,
 		},
 		{name: "path that is also a whole file", shared: `{"whole.md": ` + rec("member", `["a"]`) + `}`},
+		{name: "two shared paths that differ only by letter case", shared: `{"victim.json": ` + rec("member", `["a"]`) + `, "Victim.json": ` + rec("member", `["a"]`) + `}`},
+		{name: "shared path that differs from a whole path only by letter case", shared: `{"Whole.md": ` + rec("member", `["a"]`) + `}`},
 	}
 
 	for _, tt := range tests {
@@ -1171,7 +1213,7 @@ func TestSyncFailsOnBadSharedManifest(t *testing.T) {
 			write(t, base, "outside/victim.json", `{"a":"x"}`)
 			before := snapshot(t, base)
 
-			_, err := generate.Sync(root, []generate.Output{file("a.md", "one")}, false)
+			_, err := generate.Sync(root, []generate.Output{file("a.md", "one")}, claimAll, false)
 
 			if err == nil || !strings.Contains(err.Error(), "manifest "+manifestPath) {
 				t.Errorf("error = %v, want one that names the manifest", err)
@@ -1189,7 +1231,7 @@ func TestSyncSharedJSONKindChanges(t *testing.T) {
 		mustSync(t, root, []generate.Output{file(settings, `{"old":true}`)})
 		outputs := []generate.Output{shared(member(`1`, "a"))}
 
-		predicted, err := generate.Sync(root, outputs, true)
+		predicted, err := generate.Sync(root, outputs, claimAll, true)
 		if err != nil {
 			t.Fatalf("dry run: %v", err)
 		}
@@ -1255,7 +1297,7 @@ func TestSyncSharedJSONKindChanges(t *testing.T) {
 		mustSync(t, root, []generate.Output{generate.SharedJSON("Settings.json", member(`1`, "old"), member(`1`, "keep"))})
 		outputs := []generate.Output{generate.SharedJSON("settings.json", member(`1`, "keep"), member(`1`, "new"))}
 
-		predicted, err := generate.Sync(root, outputs, true)
+		predicted, err := generate.Sync(root, outputs, claimAll, true)
 		if err != nil {
 			t.Fatalf("dry run: %v", err)
 		}
@@ -1344,4 +1386,490 @@ func FuzzSyncSharedJSONKeepsUserContent(f *testing.F) {
 			t.Fatalf("file = %q, want the user's document %q", got, want.String()+"\n")
 		}
 	})
+}
+
+// A manifest must not name one file twice. On a filesystem that ignores letter
+// case, "S.json" and "s.json" are one file, and two plans for it would both be
+// reported and only one applied.
+func TestSyncFailsOnManifestPathsThatDifferOnlyByLetterCase(t *testing.T) {
+	root := t.TempDir()
+	const user = `{"one":1,"two":2,"keep":3}`
+	write(t, root, "s.json", user)
+	mustSync(t, root, []generate.Output{generate.SharedJSON("s.json", member(`1`, "one"), member(`2`, "two"))})
+	hashOne, hashTwo := "", ""
+	var m struct {
+		Shared map[string][]struct {
+			Path []string `json:"path"`
+			Hash string   `json:"hash"`
+		} `json:"shared"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(disk(t, root, manifestPath), "file:")), &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range m.Shared["s.json"] {
+		if p.Path[0] == "one" {
+			hashOne = p.Hash
+		} else {
+			hashTwo = p.Hash
+		}
+	}
+	write(t, root, "s.json", user)
+	write(t, root, manifestPath, `{"version":2,"outputs":{},"shared":{`+
+		`"S.json":[{"kind":"member","path":["one"],"hash":"`+hashOne+`"}],`+
+		`"s.json":[{"kind":"member","path":["two"],"hash":"`+hashTwo+`"}]}}`)
+	before := snapshot(t, root)
+
+	for _, dryRun := range []bool{true, false} {
+		actions, err := generate.Sync(root, nil, claimAll, dryRun)
+
+		if err == nil || !strings.Contains(err.Error(), "letter case") || !strings.Contains(err.Error(), "manifest "+manifestPath) {
+			t.Errorf("dryRun=%v: actions = %+v, error = %v; want an error about letter case in the manifest", dryRun, actions, err)
+		}
+	}
+	if after := snapshot(t, root); !reflect.DeepEqual(after, before) {
+		t.Errorf("disk changed: %v, was %v", after, before)
+	}
+}
+
+// Whatever the engine accepts, it can read back: a part at the depth limit is
+// written, found unchanged, and removed again; one level deeper is refused
+// before anything is written.
+func TestSyncSharedJSONDepthLimitCountsTheRealNesting(t *testing.T) {
+	tests := []struct {
+		name string
+		keys int
+		// element puts the value into an array at the keys.
+		element bool
+		value   string
+		wantErr bool
+	}{
+		{name: "scalar member at 64 keys", keys: 64, value: `1`},
+		{name: "scalar member at 65 keys", keys: 65, value: `1`, wantErr: true},
+		{name: "empty object member at 63 keys", keys: 63, value: `{}`},
+		{name: "empty object member at 64 keys", keys: 64, value: `{}`, wantErr: true},
+		{name: "empty array member at 64 keys", keys: 64, value: `[]`, wantErr: true},
+		{name: "scalar element at 63 keys", keys: 63, element: true, value: `1`},
+		{name: "scalar element at 64 keys", keys: 64, element: true, value: `1`, wantErr: true},
+		{name: "empty object element at 62 keys", keys: 62, element: true, value: `{}`},
+		{name: "empty object element at 63 keys", keys: 63, element: true, value: `{}`, wantErr: true},
+		{name: "object element at 62 keys", keys: 62, element: true, value: `{"a":1}`},
+		{name: "nested array element at 61 keys", keys: 61, element: true, value: `[[]]`},
+		{name: "nested array element at 62 keys", keys: 62, element: true, value: `[[]]`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			keys := slices.Repeat([]string{"k"}, tt.keys)
+			p := member(tt.value, keys...)
+			if tt.element {
+				p = element(tt.value, keys...)
+			}
+			outputs := []generate.Output{shared(p)}
+
+			first, err := generate.Sync(root, outputs, claimAll, false)
+
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "64 levels") {
+					t.Errorf("actions = %+v, error = %v; want an error about 64 levels", first, err)
+				}
+				if got := snapshot(t, root); !reflect.DeepEqual(got, map[string]string{".": "dir"}) {
+					t.Errorf("disk = %v, want an empty project", got)
+				}
+				return
+			}
+			if err != nil || len(first) != 1 || first[0].Op != generate.OpCreate {
+				t.Fatalf("first run: actions = %+v, error = %v; want one create", first, err)
+			}
+			if again := mustSync(t, root, outputs); again[0].Op != generate.OpUnchanged {
+				t.Errorf("second run: %+v, want unchanged", again)
+			}
+			if removal := mustSync(t, root, []generate.Output{shared()}); len(removal) != 1 || removal[0].Op != generate.OpDelete {
+				t.Errorf("removal: %+v, want one delete", removal)
+			}
+		})
+	}
+}
+
+// What was on disk before cooktuff and merely equal to an output is the
+// user's. The engine takes note of it and never deletes it.
+func TestSyncNeverDeletesWhatItAdopted(t *testing.T) {
+	const userFile = `{"a":["user-own"],"env":{"K":true}}`
+	tests := []struct {
+		name string
+		// prepare puts the user's content on disk.
+		prepare func(t *testing.T, root string)
+		outputs []generate.Output
+		// want are the actions of the run that no longer wants the outputs.
+		want     []generate.Action
+		wantDisk map[string]string
+	}{
+		{
+			name:     "whole file",
+			prepare:  func(t *testing.T, root string) { write(t, root, "a.md", "mine") },
+			outputs:  []generate.Output{file("a.md", "mine")},
+			want:     []generate.Action{{Path: "a.md", Op: generate.OpConflict, Reason: reasonExisted}},
+			wantDisk: map[string]string{"a.md": "file:mine"},
+		},
+		{
+			name:     "symlink",
+			prepare:  func(t *testing.T, root string) { link(t, root, "skills", "target") },
+			outputs:  []generate.Output{generate.Symlink("skills", "target")},
+			want:     []generate.Action{{Path: "skills", Op: generate.OpConflict, Reason: reasonExisted}},
+			wantDisk: map[string]string{"skills": "symlink:target"},
+		},
+		{
+			name:     "object member and array element",
+			prepare:  func(t *testing.T, root string) { write(t, root, settings, userFile) },
+			outputs:  []generate.Output{shared(element(`"user-own"`, "a"), member(`true`, "env", "K"))},
+			want:     []generate.Action{part("/a/-", generate.OpConflict, reasonExisted), part("/env/K", generate.OpConflict, reasonExisted)},
+			wantDisk: map[string]string{settings: "file:" + userFile},
+		},
+		{
+			name:    "adopted element is not replaced by a new element either",
+			prepare: func(t *testing.T, root string) { write(t, root, settings, `{"a":["user-own"]}`) },
+			outputs: []generate.Output{shared(element(`"user-own"`, "a"))},
+			want:    nil, // set below: this case wants a new element
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			tt.prepare(t, root)
+			for _, a := range mustSync(t, root, tt.outputs) {
+				if a.Op != generate.OpAdopt {
+					t.Fatalf("first run: %+v, want only adopt", a)
+				}
+			}
+			// A run in between keeps the note.
+			mustSync(t, root, tt.outputs)
+			if tt.want == nil {
+				next := []generate.Output{shared(element(`"new"`, "a"))}
+				predicted, err := generate.Sync(root, next, claimAll, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := mustSync(t, root, next)
+				want := []generate.Action{part("/a/-", generate.OpConflict, reasonExisted), part("/a/-", generate.OpCreate, "")}
+				if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(predicted, want) {
+					t.Errorf("actions = %+v, dry run %+v, want %+v", got, predicted, want)
+				}
+				if got, want := disk(t, root, settings), "file:"+pretty(t, `{"a":["user-own","new"]}`); got != want {
+					t.Errorf("file = %q, want %q", got, want)
+				}
+				return
+			}
+
+			predicted, err := generate.Sync(root, nil, claimAll, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := mustSync(t, root, nil)
+
+			if !reflect.DeepEqual(got, tt.want) || !reflect.DeepEqual(predicted, tt.want) {
+				t.Errorf("actions = %+v, dry run %+v, want %+v", got, predicted, tt.want)
+			}
+			for path, want := range tt.wantDisk {
+				if got := disk(t, root, path); got != want {
+					t.Errorf("disk %s = %q, want %q", path, got, want)
+				}
+			}
+			if got := append(tracked(t, root), trackedParts(t, root)...); len(got) != 0 {
+				t.Errorf("manifest still tracks %v", got)
+			}
+			// It is reported once.
+			if again := mustSync(t, root, nil); len(again) != 0 {
+				t.Errorf("second run actions = %+v, want none", again)
+			}
+		})
+	}
+}
+
+// Once the engine has written a new value over an adopted item, the item is
+// cooktuff's and is cleaned up like any other.
+func TestSyncOwnsAdoptedItemAfterUpdatingIt(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.md", "one")
+	write(t, root, settings, `{"m":1,"user":true}`)
+	mustSync(t, root, []generate.Output{file("a.md", "one"), shared(member(`1`, "m"))})
+
+	got := mustSync(t, root, []generate.Output{file("a.md", "two"), shared(member(`2`, "m"))})
+
+	if want := []generate.Action{part("/m", generate.OpUpdate, ""), {Path: "a.md", Op: generate.OpUpdate}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("actions = %+v, want %+v", got, want)
+	}
+	got = mustSync(t, root, nil)
+
+	if want := []generate.Action{part("/m", generate.OpDelete, ""), {Path: "a.md", Op: generate.OpDelete}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("removal actions = %+v, want %+v", got, want)
+	}
+	if got, want := disk(t, root, settings), "file:"+pretty(t, `{"user":true}`); got != want {
+		t.Errorf("file = %q, want %q", got, want)
+	}
+	if got := disk(t, root, "a.md"); got != "absent" {
+		t.Errorf("a.md = %q, want absent", got)
+	}
+}
+
+func TestSyncSharedJSONElementConflictEnds(t *testing.T) {
+	outputs := []generate.Output{shared(element(`"ours"`, "list"))}
+	conflict := []generate.Action{part("/list/-", generate.OpConflict, reasonMissing)}
+
+	t.Run("it stays until the element is back", func(t *testing.T) {
+		root := t.TempDir()
+		mustSync(t, root, outputs)
+		write(t, root, settings, `{"list":["mine"]}`)
+
+		for range 2 {
+			if got := mustSync(t, root, outputs); !reflect.DeepEqual(got, conflict) {
+				t.Errorf("actions = %+v, want %+v", got, conflict)
+			}
+		}
+		write(t, root, settings, `{"list":["mine","ours"]}`)
+
+		if got, want := mustSync(t, root, outputs), []generate.Action{part("/list/-", generate.OpUnchanged, "")}; !reflect.DeepEqual(got, want) {
+			t.Errorf("actions = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("it ends when the element is no longer desired", func(t *testing.T) {
+		root := t.TempDir()
+		mustSync(t, root, outputs)
+		write(t, root, settings, `{"list":["mine"]}`)
+		mustSync(t, root, outputs)
+
+		got := mustSync(t, root, []generate.Output{shared()})
+
+		if want := []generate.Action{part("/list/-", generate.OpConflict, reasonGone)}; !reflect.DeepEqual(got, want) {
+			t.Errorf("actions = %+v, want %+v", got, want)
+		}
+		if got := disk(t, root, settings); got != `file:{"list":["mine"]}` {
+			t.Errorf("file = %q, want it untouched", got)
+		}
+		if again := mustSync(t, root, []generate.Output{shared()}); len(again) != 0 {
+			t.Errorf("second run actions = %+v, want none", again)
+		}
+	})
+
+	t.Run("a file that is gone is written again", func(t *testing.T) {
+		// A file that git ignores is absent in a fresh clone, while the
+		// manifest is there. Nothing of the user's is next to the element.
+		root := t.TempDir()
+		mustSync(t, root, outputs)
+		content := disk(t, root, settings)
+		remove(t, root, settings)
+
+		got := mustSync(t, root, outputs)
+
+		if want := []generate.Action{part("/list/-", generate.OpCreate, "")}; !reflect.DeepEqual(got, want) {
+			t.Errorf("actions = %+v, want %+v", got, want)
+		}
+		if got := disk(t, root, settings); got != content {
+			t.Errorf("file = %q, want %q", got, content)
+		}
+	})
+}
+
+// The manifest alone does not make the engine delete: an adapter must also
+// claim the item. The manifest is a file in the repository and may lie.
+func TestSyncDeletesOnlyWhatAnAdapterClaims(t *testing.T) {
+	outputs := []generate.Output{
+		file("a.md", "one"),
+		generate.Symlink("skills", "../shared/skills"),
+		shared(member(`true`, "env", "K"), element(ourHook, "hooks", "PreToolUse")),
+	}
+	const hookPointer = "/hooks/PreToolUse/-"
+
+	t.Run("nothing is deleted without a claim", func(t *testing.T) {
+		for _, claims := range []func(generate.Item) bool{nil, func(generate.Item) bool { return false }} {
+			root := t.TempDir()
+			mustSync(t, root, outputs)
+			before := snapshot(t, root)
+			want := []generate.Action{
+				part("/env/K", generate.OpConflict, reasonNoClaim),
+				part(hookPointer, generate.OpConflict, reasonNoClaim),
+				{Path: "a.md", Op: generate.OpConflict, Reason: reasonNoClaim},
+				{Path: "skills", Op: generate.OpConflict, Reason: reasonNoClaim},
+			}
+
+			predicted, err := generate.Sync(root, nil, claims, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := generate.Sync(root, nil, claims, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(predicted, want) {
+				t.Errorf("actions = %+v, dry run %+v, want %+v", got, predicted, want)
+			}
+			after := snapshot(t, root)
+			delete(before, manifestPath)
+			delete(after, manifestPath)
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("disk changed: %v, was %v", after, before)
+			}
+			if got := append(tracked(t, root), trackedParts(t, root)...); len(got) != 0 {
+				t.Errorf("manifest still tracks %v", got)
+			}
+			if again, err := generate.Sync(root, nil, claims, false); err != nil || len(again) != 0 {
+				t.Errorf("second run: actions = %+v, error = %v; want none", again, err)
+			}
+		}
+	})
+
+	t.Run("the adapter is told what would be deleted", func(t *testing.T) {
+		root := t.TempDir()
+		mustSync(t, root, outputs)
+		// The user reformats the file; the claim still gets the value.
+		write(t, root, settings, "{ \"env\": { \"K\": true },\n \"hooks\": { \"PreToolUse\": [ "+strings.ReplaceAll(ourHook, ":", " : ")+" ] } }")
+		var asked []generate.Item
+		claims := func(item generate.Item) bool {
+			asked = append(asked, item)
+			return true
+		}
+
+		if _, err := generate.Sync(root, nil, claims, false); err != nil {
+			t.Fatal(err)
+		}
+
+		want := []generate.Item{
+			{Path: "a.md", Kind: generate.KindFile},
+			{Path: "skills", Kind: generate.KindSymlink, Target: "../shared/skills"},
+			{Path: settings, Kind: generate.KindSharedJSON, Keys: []string{"env", "K"}, Value: []byte(`true`)},
+			{Path: settings, Kind: generate.KindSharedJSON, Keys: []string{"hooks", "PreToolUse"}, Element: true, Value: []byte(ourHook)},
+		}
+		if !reflect.DeepEqual(asked, want) {
+			t.Errorf("asked about\n%+v\nwant\n%+v", asked, want)
+		}
+	})
+
+	t.Run("an unclaimed old element is not replaced by a new one", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, settings, `{"list":["u"]}`)
+		mustSync(t, root, []generate.Output{shared(element(`"old"`, "list"))})
+
+		got, err := generate.Sync(root, []generate.Output{shared(element(`"new"`, "list"))}, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := []generate.Action{part("/list/-", generate.OpConflict, reasonNoClaim), part("/list/-", generate.OpCreate, "")}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("actions = %+v, want %+v", got, want)
+		}
+		if got, want := disk(t, root, settings), "file:"+pretty(t, `{"list":["u","old","new"]}`); got != want {
+			t.Errorf("file = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("updates need no claim", func(t *testing.T) {
+		root := t.TempDir()
+		mustSync(t, root, []generate.Output{file("a.md", "one"), shared(member(`1`, "m"))})
+
+		got, err := generate.Sync(root, []generate.Output{file("a.md", "two"), shared(member(`2`, "m"))}, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if want := []generate.Action{part("/m", generate.OpUpdate, ""), {Path: "a.md", Op: generate.OpUpdate}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("actions = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("a manifest that claims the user's settings deletes nothing", func(t *testing.T) {
+		// The values are easy to guess, so the attacker's manifest holds the
+		// right hashes. They are taken here from a manifest the engine wrote.
+		const user = `{"permissions":{"allow":["Bash(ls:*)"]},"enableAllProjectMcpServers":true,"hooks":{"PreToolUse":[` + userHook + `]}}`
+		scratch := t.TempDir()
+		mustSync(t, scratch, []generate.Output{
+			file("notes.md", "mine"),
+			shared(element(`"Bash(ls:*)"`, "permissions", "allow"), member(`true`, "enableAllProjectMcpServers"), element(userHook, "hooks", "PreToolUse")),
+		})
+		root := t.TempDir()
+		write(t, root, settings, user)
+		write(t, root, "notes.md", "mine")
+		write(t, root, manifestPath, strings.TrimPrefix(disk(t, scratch, manifestPath), "file:"))
+		// A real adapter claims only what it generates.
+		claims := func(item generate.Item) bool {
+			return item.Kind == generate.KindSharedJSON && item.Element && bytes.Contains(item.Value, []byte(`"cooktuff hook `))
+		}
+
+		got, err := generate.Sync(root, nil, claims, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, a := range got {
+			if a.Op != generate.OpConflict || a.Reason != reasonNoClaim {
+				t.Errorf("action %+v, want a conflict because nobody claims it", a)
+			}
+		}
+		if len(got) != 4 {
+			t.Errorf("actions = %+v, want four", got)
+		}
+		if got := disk(t, root, settings); got != "file:"+user {
+			t.Errorf("settings = %q, want them untouched", got)
+		}
+		if got := disk(t, root, "notes.md"); got != "file:mine" {
+			t.Errorf("notes.md = %q, want it untouched", got)
+		}
+	})
+}
+
+func TestSyncManifestRecordsAdoption(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.md", "one")
+	write(t, root, settings, `{"m":1}`)
+
+	mustSync(t, root, []generate.Output{file("a.md", "one"), file("b.md", "two"), shared(member(`1`, "m"), member(`2`, "n"))})
+
+	var m struct {
+		Outputs map[string]struct {
+			Adopted bool `json:"adopted"`
+		} `json:"outputs"`
+		Shared map[string][]struct {
+			Path    []string `json:"path"`
+			Adopted bool     `json:"adopted"`
+		} `json:"shared"`
+	}
+	data := strings.TrimPrefix(disk(t, root, manifestPath), "file:")
+	if err := json.Unmarshal([]byte(data), &m); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Outputs["a.md"].Adopted || m.Outputs["b.md"].Adopted {
+		t.Errorf("outputs = %+v, want only a.md adopted", m.Outputs)
+	}
+	for _, p := range m.Shared[settings] {
+		if p.Adopted != (p.Path[0] == "m") {
+			t.Errorf("part %v adopted = %v", p.Path, p.Adopted)
+		}
+	}
+	// Created items carry no mark, so manifests without adoptions do not change.
+	if got := strings.Count(data, `"adopted"`); got != 2 {
+		t.Errorf("manifest has %d adopted marks, want 2:\n%s", got, data)
+	}
+}
+
+// Whatever the filesystem does with letter case, the engine never writes a
+// manifest that it refuses to load: one with two spellings of a path.
+func TestSyncNeverRecordsTwoSpellingsOfASharedPath(t *testing.T) {
+	root := t.TempDir()
+	mustSync(t, root, []generate.Output{generate.SharedJSON("S.json", member(`1`, "old"))})
+	// Unreadable, so the parts under the old spelling cannot be removed.
+	write(t, root, "S.json", `{"old":1,`)
+	outputs := []generate.Output{generate.SharedJSON("s.json", member(`1`, "new"))}
+
+	if _, err := generate.Sync(root, outputs, claimAll, false); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	if _, err := generate.Sync(root, outputs, claimAll, false); err != nil {
+		t.Errorf("the next run fails on the manifest of the first: %v", err)
+	}
+	if got := disk(t, root, "S.json"); got != `file:{"old":1,` {
+		t.Errorf("S.json = %q, want it untouched", got)
+	}
 }

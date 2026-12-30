@@ -123,9 +123,12 @@ func snapshot(t *testing.T, root string) map[string]string {
 	return got
 }
 
+// claimAll stands for adapters that generate everything the tests sync.
+func claimAll(generate.Item) bool { return true }
+
 func mustSync(t *testing.T, root string, outputs []generate.Output) []generate.Action {
 	t.Helper()
-	actions, err := generate.Sync(root, outputs, false)
+	actions, err := generate.Sync(root, outputs, claimAll, false)
 	if err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
@@ -422,7 +425,7 @@ func TestSyncDryRunChangesNothing(t *testing.T) {
 	outputs := []generate.Output{file("update.md", "two"), file("create/new.md", "one"), file("adopt.md", "one"), generate.Symlink("link", "create")}
 	before := snapshot(t, root)
 
-	got, err := generate.Sync(root, outputs, true)
+	got, err := generate.Sync(root, outputs, claimAll, true)
 	if err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
@@ -448,7 +451,7 @@ func TestSyncDryRunChangesNothing(t *testing.T) {
 func TestSyncDryRunWithoutManifestCreatesNone(t *testing.T) {
 	root := t.TempDir()
 
-	if _, err := generate.Sync(root, []generate.Output{file("a.md", "one")}, true); err != nil {
+	if _, err := generate.Sync(root, []generate.Output{file("a.md", "one")}, claimAll, true); err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
 
@@ -531,7 +534,7 @@ func TestSyncRejectsUnsafePaths(t *testing.T) {
 			before := snapshot(t, base)
 
 			// The safe output sorts first, so a write before validation would show.
-			actions, err := generate.Sync(root, []generate.Output{file("a-safe.md", "x"), tt.output}, false)
+			actions, err := generate.Sync(root, []generate.Output{file("a-safe.md", "x"), tt.output}, claimAll, false)
 
 			if err == nil {
 				t.Fatalf("Sync succeeded with actions %+v, want an error", actions)
@@ -565,7 +568,7 @@ func TestSyncDoesNotWriteThroughSymlinkedParent(t *testing.T) {
 			want := []generate.Action{{Path: tt.output.Path, Op: generate.OpConflict, Reason: reason}}
 
 			for _, dryRun := range []bool{true, false} {
-				got, err := generate.Sync(root, []generate.Output{tt.output}, dryRun)
+				got, err := generate.Sync(root, []generate.Output{tt.output}, claimAll, dryRun)
 				if err != nil {
 					t.Fatalf("Sync(dryRun=%v): %v", dryRun, err)
 				}
@@ -634,7 +637,7 @@ func TestSyncRejectsOutputInsideAnotherOutput(t *testing.T) {
 			before := snapshot(t, root)
 
 			for _, dryRun := range []bool{true, false} {
-				actions, err := generate.Sync(root, tt.outputs, dryRun)
+				actions, err := generate.Sync(root, tt.outputs, claimAll, dryRun)
 				if err == nil {
 					t.Fatalf("Sync(dryRun=%v) succeeded with actions %+v, want an error", dryRun, actions)
 				}
@@ -722,7 +725,7 @@ func TestSyncConvergesInOneRun(t *testing.T) {
 			}
 			mustSync(t, root, tt.first)
 
-			predicted, err := generate.Sync(root, tt.outputs, true)
+			predicted, err := generate.Sync(root, tt.outputs, claimAll, true)
 			if err != nil {
 				t.Fatalf("dry run: %v", err)
 			}
@@ -793,7 +796,7 @@ func TestSyncRejectsDuplicatePaths(t *testing.T) {
 			root := t.TempDir()
 
 			for _, dryRun := range []bool{true, false} {
-				actions, err := generate.Sync(root, tt.outputs, dryRun)
+				actions, err := generate.Sync(root, tt.outputs, claimAll, dryRun)
 				if err == nil {
 					t.Fatalf("Sync(dryRun=%v) succeeded with actions %+v, want an error", dryRun, actions)
 				}
@@ -826,6 +829,7 @@ func TestSyncFailsOnBadManifest(t *testing.T) {
 		{name: "unknown kind", manifest: `{"version": 1, "outputs": {"a.md": {"kind": "folder", "hash": "` + hashX + `"}}}`},
 		{name: "path outside the project", manifest: `{"version": 1, "outputs": {"../outside/victim.md": {"kind": "file", "hash": "` + hashX + `"}}}`},
 		{name: "absolute path", manifest: `{"version": 1, "outputs": {"/outside/victim.md": {"kind": "file", "hash": "` + hashX + `"}}}`},
+		{name: "paths that differ only by letter case", manifest: `{"version": 1, "outputs": {"a.md": {"kind": "file", "hash": "` + hashX + `"}, "A.md": {"kind": "file", "hash": "` + hashX + `"}}}`},
 	}
 
 	for _, tt := range tests {
@@ -836,7 +840,7 @@ func TestSyncFailsOnBadManifest(t *testing.T) {
 			write(t, base, "outside/victim.md", "x")
 			before := snapshot(t, base)
 
-			_, err := generate.Sync(root, []generate.Output{file("a.md", "one")}, false)
+			_, err := generate.Sync(root, []generate.Output{file("a.md", "one")}, claimAll, false)
 
 			if err == nil || !strings.Contains(err.Error(), "manifest "+manifestPath) {
 				t.Errorf("error = %v, want one that names the manifest", err)
@@ -863,7 +867,7 @@ func TestSyncDoesNotDeleteThroughEscapingSymlink(t *testing.T) {
 	remove(t, root, "out")
 	link(t, root, "out", outside)
 
-	_, err := generate.Sync(root, nil, false)
+	_, err := generate.Sync(root, nil, claimAll, false)
 
 	if err == nil {
 		t.Error("Sync succeeded, want an error")
@@ -887,6 +891,8 @@ func (f fakeAdapter) Name() string { return f.name }
 func (f fakeAdapter) Outputs(config.Config, string) ([]generate.Output, error) {
 	return nil, nil
 }
+
+func (f fakeAdapter) Claims(item generate.Item) bool { return item.Path == f.name }
 
 func TestRegistry(t *testing.T) {
 	if _, ok := generate.Lookup(config.HarnessCodex); ok {

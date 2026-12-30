@@ -17,6 +17,9 @@ const (
 	sharedSkills = ".agents/skills"
 	// claudeSkills is the only project folder Claude Code reads skills from.
 	claudeSkills = ".claude/skills"
+	// skillsTarget leads from the folder that holds claudeSkills to
+	// sharedSkills.
+	skillsTarget = "../.agents/skills"
 )
 
 // Adapter is the Claude Code adapter.
@@ -40,9 +43,11 @@ func (Adapter) Outputs(_ config.Config, root string) ([]generate.Output, error) 
 		return nil, nil
 	}
 
-	target, err := filepath.Rel(filepath.Dir(claudeSkills), sharedSkills)
-	if err != nil {
-		return nil, fmt.Errorf("link %s: %w", claudeSkills, err)
-	}
-	return []generate.Output{generate.Symlink(claudeSkills, target)}, nil
+	return []generate.Output{generate.Symlink(claudeSkills, skillsTarget)}, nil
+}
+
+// Claims reports whether item is the skills link this adapter generates.
+// Another link at that path is the user's.
+func (Adapter) Claims(item generate.Item) bool {
+	return item.Kind == generate.KindSymlink && item.Path == claudeSkills && item.Target == skillsTarget
 }

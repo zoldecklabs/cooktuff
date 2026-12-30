@@ -18,6 +18,12 @@ type fakeAdapter struct {
 	err     error
 	// gotRoot records the project root the adapter was called with.
 	gotRoot *string
+	// claims decides what the adapter claims; nil claims everything.
+	claims func(generate.Item) bool
+}
+
+func (f fakeAdapter) Claims(item generate.Item) bool {
+	return f.claims == nil || f.claims(item)
 }
 
 func (f fakeAdapter) Name() string { return f.name }
@@ -281,6 +287,75 @@ func TestSyncCommand(t *testing.T) {
 		}
 		if _, err := os.Lstat(filepath.Join(root, ".claude")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf(".claude exists after a failed run (err = %v)", err)
+		}
+	})
+
+	t.Run("deletes the outputs of a harness that was disabled, if its adapter claims them", func(t *testing.T) {
+		root := project(t, `["claude-code", "codex"]`)
+		register(t, fakeAdapter{
+			name:    config.HarnessClaudeCode,
+			outputs: []generate.Output{agent},
+			claims:  func(item generate.Item) bool { return item.Path == agent.Path },
+		})
+		note := generate.File("note.md", []byte("v1\n"), 0o644)
+		stray := generate.File("stray.md", []byte("v1\n"), 0o644)
+		register(t, fakeAdapter{
+			name:    config.HarnessCodex,
+			outputs: []generate.Output{note, stray},
+			claims:  func(item generate.Item) bool { return item.Path == "note.md" },
+		})
+		if code, _, stderr := runSync(t, root); code != 0 {
+			t.Fatalf("first run: code = %d, stderr = %q", code, stderr)
+		}
+		// Codex is disabled. Its adapter is still asked what it generates.
+		writeFile(t, filepath.Join(root, ".cooktuff", "config.toml"), "harnesses = [\"claude-code\"]\n")
+		want := "delete note.md\n" +
+			"conflict stray.md: no adapter claims it; left in place and no longer tracked\n" +
+			"sync: unchanged 1, delete 1, conflict 1\n"
+
+		code, stdout, stderr := runSync(t, root, "--dry-run")
+
+		if code != 1 || stdout != want || stderr != "" {
+			t.Errorf("dry run: code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, want)
+		}
+
+		code, stdout, stderr = runSync(t, root)
+
+		if code != 1 || stdout != want || stderr != "" {
+			t.Errorf("code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, want)
+		}
+		if _, err := os.Stat(filepath.Join(root, "note.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("note.md still exists (err = %v)", err)
+		}
+		if got := readFile(t, filepath.Join(root, "stray.md")); got != "v1\n" {
+			t.Errorf("stray.md = %q, want it left", got)
+		}
+
+		code, stdout, stderr = runSync(t, root)
+
+		if code != 0 || stdout != "nothing to do\n" || stderr != "" {
+			t.Errorf("third run: code = %d, stdout = %q, stderr = %q; want 0, %q, empty", code, stdout, stderr, "nothing to do\n")
+		}
+	})
+
+	t.Run("leaves what it adopted when it is no longer wanted", func(t *testing.T) {
+		root := project(t, `["claude-code"]`)
+		writeFile(t, filepath.Join(root, "mine.md"), "v1\n")
+		unregister := generate.Register(fakeAdapter{name: config.HarnessClaudeCode, outputs: []generate.Output{generate.File("mine.md", []byte("v1\n"), 0o644)}})
+		if code, stdout, stderr := runSync(t, root); code != 0 || stdout != "adopt mine.md\nsync: adopt 1\n" {
+			t.Fatalf("first run: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+		}
+		unregister()
+		register(t, fakeAdapter{name: config.HarnessClaudeCode})
+
+		code, stdout, stderr := runSync(t, root)
+
+		want := "conflict mine.md: existed before cooktuff; left in place and no longer tracked\nsync: conflict 1\n"
+		if code != 1 || stdout != want || stderr != "" {
+			t.Errorf("code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, want)
+		}
+		if got := readFile(t, filepath.Join(root, "mine.md")); got != "v1\n" {
+			t.Errorf("mine.md = %q, want it left", got)
 		}
 	})
 

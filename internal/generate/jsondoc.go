@@ -83,8 +83,13 @@ func (n *node) remove(name string) {
 	n.members = slices.DeleteFunc(n.members, func(m member) bool { return m.name == name })
 }
 
-// depth returns how many levels n spans; a scalar spans one.
+// depth returns how many objects and arrays n nests, itself included: none
+// for a string or a scalar, one for an empty object. It counts as tooDeep
+// does.
 func (n *node) depth() int {
+	if n.kind != kindObject && n.kind != kindArray {
+		return 0
+	}
 	deepest := 0
 	for _, m := range n.members {
 		deepest = max(deepest, m.value.depth())
@@ -93,6 +98,13 @@ func (n *node) depth() int {
 		deepest = max(deepest, e.depth())
 	}
 	return deepest + 1
+}
+
+// compact returns n as JSON text without whitespace.
+func (n *node) compact() []byte {
+	var buf bytes.Buffer
+	n.write(&buf)
+	return buf.Bytes()
 }
 
 // quote returns name as a JSON string. Only the characters JSON requires are

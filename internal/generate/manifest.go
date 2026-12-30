@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // ownDir is the folder that holds the config and the manifest. Adapters never
@@ -28,15 +30,25 @@ type manifest struct {
 	Version int `json:"version"`
 	// Outputs is keyed by project-relative path. encoding/json writes map
 	// keys in sorted order, which keeps the file stable.
-	Outputs map[string]record `json:"outputs"`
+	Outputs map[string]entry `json:"outputs"`
 	// Shared lists, per shared file, the parts of it that cooktuff wrote.
 	Shared map[string][]partRecord `json:"shared,omitempty"`
+}
+
+// entry is what the manifest keeps for one whole path.
+type entry struct {
+	record
+	// Adopted means the path was on disk before cooktuff, equal to the
+	// output. It is tracked so that it can be updated, and it is never
+	// deleted. A manifest from before this mark has none, and its entries
+	// count as created.
+	Adopted bool `json:"adopted,omitempty"`
 }
 
 // ownership is what the manifest says cooktuff owns: whole paths, and parts
 // of shared files.
 type ownership struct {
-	outputs map[string]record
+	outputs map[string]entry
 	shared  map[string][]partRecord
 }
 
@@ -44,7 +56,7 @@ type ownership struct {
 // A missing manifest is an empty one; an invalid manifest is an error, because
 // guessing ownership could destroy user files.
 func loadManifest(r *os.Root) (ownership, []byte, error) {
-	owned := ownership{outputs: map[string]record{}, shared: map[string][]partRecord{}}
+	owned := ownership{outputs: map[string]entry{}, shared: map[string][]partRecord{}}
 	data, err := r.ReadFile(filepath.FromSlash(manifestPath))
 	if errors.Is(err, fs.ErrNotExist) {
 		return owned, nil, nil
@@ -63,6 +75,19 @@ func loadManifest(r *os.Root) (ownership, []byte, error) {
 	if m.Version != 1 && m.Version != manifestVersion {
 		return owned, nil, fmt.Errorf("manifest %s: unsupported version %d (this cooktuff supports up to %d)", manifestPath, m.Version, manifestVersion)
 	}
+	if m.Version == 1 {
+		m.Shared = nil
+	}
+	// Two spellings of one path would be planned as two files, which on a
+	// filesystem that ignores letter case are one. Outputs are checked the
+	// same way.
+	folded := map[string]string{}
+	for _, p := range slices.Concat(slices.Sorted(maps.Keys(m.Outputs)), slices.Sorted(maps.Keys(m.Shared))) {
+		if other, dup := folded[fold(p)]; dup && other != p {
+			return corrupt("paths %q and %q differ only by letter case", other, p)
+		}
+		folded[fold(p)] = p
+	}
 	for p, rec := range m.Outputs {
 		// The manifest decides what may be deleted, so its paths get the same
 		// checks as outputs.
@@ -73,9 +98,6 @@ func loadManifest(r *os.Root) (ownership, []byte, error) {
 			return corrupt("%s: unknown kind %q", p, rec.Kind)
 		}
 		owned.outputs[p] = rec
-	}
-	if m.Version == 1 {
-		return owned, data, nil
 	}
 	for p, parts := range m.Shared {
 		if clean, err := cleanPath(p); err != nil || clean != p {
