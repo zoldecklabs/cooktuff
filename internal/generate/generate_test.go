@@ -396,7 +396,7 @@ func TestSyncManifestIsStable(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{
-  "version": 1,
+  "version": 2,
   "outputs": {
     "a": {
       "kind": "symlink",
@@ -820,7 +820,8 @@ func TestSyncFailsOnBadManifest(t *testing.T) {
 	}{
 		{name: "not JSON", manifest: "not json"},
 		{name: "truncated", manifest: `{"version": 1, "outputs": {"a.md": {"kind": "file"`},
-		{name: "unsupported version", manifest: `{"version": 2, "outputs": {}}`},
+		{name: "unsupported version", manifest: `{"version": 3, "outputs": {}}`},
+		{name: "missing version", manifest: `{"outputs": {}}`},
 		{name: "unknown kind", manifest: `{"version": 1, "outputs": {"a.md": {"kind": "folder", "hash": "` + hashX + `"}}}`},
 		{name: "path outside the project", manifest: `{"version": 1, "outputs": {"../outside/victim.md": {"kind": "file", "hash": "` + hashX + `"}}}`},
 		{name: "absolute path", manifest: `{"version": 1, "outputs": {"/outside/victim.md": {"kind": "file", "hash": "` + hashX + `"}}}`},

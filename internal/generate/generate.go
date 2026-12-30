@@ -3,6 +3,7 @@
 package generate
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,7 +21,7 @@ import (
 	"github.com/zoldecklabs/cooktuff/internal/config"
 )
 
-// Kind tells a file output from a symlink output.
+// Kind tells the outputs apart: a file, a symlink, or parts of a shared file.
 type Kind string
 
 // Output kinds.
@@ -29,8 +30,8 @@ const (
 	KindSymlink Kind = "symlink"
 )
 
-// Output is one file or symlink a harness reads. Build it with File or
-// Symlink.
+// Output is one file or symlink a harness reads, or the parts cooktuff adds to
+// a file it shares with the user. Build it with File, Symlink, or SharedJSON.
 type Output struct {
 	// Path is relative to the project root and uses forward slashes.
 	Path string
@@ -40,6 +41,8 @@ type Output struct {
 	Mode    fs.FileMode
 	// Target applies to a symlink and is stored as given.
 	Target string
+	// Parts applies to a shared JSON file.
+	Parts []Part
 }
 
 // File returns a file output.
@@ -76,7 +79,8 @@ func Lookup(name string) (Adapter, bool) {
 	return a, ok
 }
 
-// Op is what Sync does, or would do, with one path.
+// Op is what Sync does, or would do, with one path or one part of a shared
+// file.
 type Op string
 
 // Operations.
@@ -89,9 +93,13 @@ const (
 	OpConflict  Op = "conflict"
 )
 
-// Action is the outcome for one path.
+// Action is the outcome for one path, or for one part of a shared file.
 type Action struct {
 	Path string
+	// Part names a part of the shared file at Path as a JSON Pointer, for
+	// example "/hooks/PreToolUse/-" for an element of that array. It is empty
+	// for a whole path.
+	Part string
 	Op   Op
 	// Reason says why Op is OpConflict.
 	Reason string
@@ -111,6 +119,11 @@ const (
 // reported as conflicts. With dryRun it reports the same actions and writes
 // nothing.
 //
+// In a shared JSON file the same holds per part: Sync adds, updates, and
+// removes only the members and elements it wrote, and leaves the rest of the
+// file to the user. It returns one action per part, and never deletes the
+// file.
+//
 // Every path is checked before the first write, so an unsafe output or a
 // corrupt manifest fails the call with the disk untouched.
 func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
@@ -122,7 +135,7 @@ func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
 	}
 	defer r.Close() //nolint:errcheck // nothing is buffered in a root
 
-	desired, err := index(outputs)
+	desired, shared, err := index(outputs)
 	if err != nil {
 		return nil, err
 	}
@@ -130,14 +143,14 @@ func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
 	if err != nil {
 		return nil, err
 	}
+	next := ownership{outputs: maps.Clone(owned.outputs), shared: maps.Clone(owned.shared)}
 
 	// Removals are decided first and applied first. Every other path is then
 	// judged against the disk as the removals leave it, so a run does not act
 	// on a state it is about to change, and the dry run predicts the real run.
-	next := maps.Clone(owned)
-	var actions []Action
+	var whole []Action
 	var removed []fs.FileInfo
-	for _, p := range slices.Sorted(maps.Keys(owned)) {
+	for _, p := range slices.Sorted(maps.Keys(owned.outputs)) {
 		if _, wanted := desired[p]; wanted {
 			continue
 		}
@@ -146,14 +159,14 @@ func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
 			return nil, fmt.Errorf("output %q: %w", p, err)
 		}
 		switch {
-		case onDisk.exists && onDisk.record == owned[p]:
-			actions = append(actions, Action{Path: p, Op: OpDelete})
+		case onDisk.exists && onDisk.record == owned.outputs[p]:
+			whole = append(whole, Action{Path: p, Op: OpDelete})
 			removed = append(removed, onDisk.info)
 		case onDisk.exists:
-			delete(next, p)
-			actions = append(actions, Action{Path: p, Op: OpConflict, Reason: reasonOrphaned})
+			delete(next.outputs, p)
+			whole = append(whole, Action{Path: p, Op: OpConflict, Reason: reasonOrphaned})
 		default:
-			delete(next, p)
+			delete(next.outputs, p)
 		}
 	}
 
@@ -162,7 +175,7 @@ func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
 		if err != nil {
 			return nil, fmt.Errorf("output %q: %w", p, err)
 		}
-		last, tracked := owned[p]
+		last, tracked := owned.outputs[p]
 		ours := tracked && onDisk.exists && onDisk.record == last
 
 		a := Action{Path: p}
@@ -184,16 +197,29 @@ func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
 		default:
 			a.Op, a.Reason = OpConflict, reasonForeign
 		}
-		actions = append(actions, a)
+		whole = append(whole, a)
 	}
-	slices.SortFunc(actions, func(a, b Action) int { return strings.Compare(a.Path, b.Path) })
+
+	plans, err := planAllShared(r, desired, shared, next, removed)
+	if err != nil {
+		return nil, err
+	}
+	actions := whole
+	for _, plan := range plans {
+		actions = append(actions, plan.actions...)
+	}
+	// The sort is stable, so the parts of one array keep the order in which
+	// they were decided.
+	slices.SortStableFunc(actions, func(a, b Action) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Part, b.Part))
+	})
 	if dryRun {
 		return actions, nil
 	}
 
 	// The manifest is saved even when an action fails, so it always matches
 	// what was really written.
-	applyErr := apply(r, actions, desired, next)
+	applyErr := apply(r, whole, desired, plans, next)
 	if err := saveManifest(r, next, manifestBytes); err != nil {
 		return nil, errors.Join(applyErr, err)
 	}
@@ -203,9 +229,85 @@ func Sync(root string, outputs []Output, dryRun bool) ([]Action, error) {
 	return actions, nil
 }
 
-// apply carries out the actions, removals first, and records each one in
-// tracked as soon as it is done.
-func apply(r *os.Root, actions []Action, desired map[string]Output, tracked map[string]record) error {
+// planAllShared plans every shared file that has desired or tracked parts, in
+// the order of their paths. It drops from next the tracked files that the
+// shared-file logic no longer handles.
+func planAllShared(r *os.Root, desired map[string]Output, shared map[string][]part, next ownership, removed []fs.FileInfo) ([]sharedPlan, error) {
+	wholeFolded := map[string]bool{}
+	for p := range desired {
+		wholeFolded[fold(p)] = true
+	}
+	sharedFolded := map[string]string{}
+	for p := range shared {
+		sharedFolded[fold(p)] = p
+	}
+
+	tracked := maps.Clone(next.shared)
+	for _, p := range slices.Sorted(maps.Keys(tracked)) {
+		if _, wanted := shared[p]; wanted {
+			continue
+		}
+		if wholeFolded[fold(p)] {
+			// The path is now a whole file or a symlink. That logic judges
+			// the file as it is, so the parts in it are no longer removed.
+			delete(tracked, p)
+			delete(next.shared, p)
+			continue
+		}
+		// A path whose letter case changed may still name the same file. Its
+		// parts then move to the new spelling instead of being removed under
+		// one name and adopted under the other.
+		q, renamed := sharedFolded[fold(p)]
+		if !renamed || len(tracked[q]) > 0 {
+			continue
+		}
+		same, err := sameFile(r, p, q, removed)
+		if err != nil {
+			return nil, err
+		}
+		if same {
+			tracked[q], next.shared[q] = tracked[p], tracked[p]
+			delete(tracked, p)
+			delete(next.shared, p)
+		}
+	}
+
+	paths := slices.Collect(maps.Keys(shared))
+	for p := range tracked {
+		if _, wanted := shared[p]; !wanted {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+	var plans []sharedPlan
+	for _, p := range paths {
+		plan, err := planShared(r, p, shared[p], tracked[p], removed)
+		if err != nil {
+			return nil, err
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
+}
+
+// sameFile reports whether p and q exist and are one file.
+func sameFile(r *os.Root, p, q string, removed []fs.FileInfo) (bool, error) {
+	a, err := locate(r, p, removed)
+	if err != nil {
+		return false, fmt.Errorf("output %q: %w", p, err)
+	}
+	b, err := locate(r, q, removed)
+	if err != nil {
+		return false, fmt.Errorf("output %q: %w", q, err)
+	}
+	return a.exists && b.exists && os.SameFile(a.info, b.info), nil
+}
+
+// apply carries out the actions on whole paths and the plans for shared
+// files, removals first, and records each one in tracked as soon as it is
+// done.
+func apply(r *os.Root, actions []Action, desired map[string]Output, plans []sharedPlan, next ownership) error {
+	tracked := next.outputs
 	for _, a := range actions {
 		if a.Op != OpDelete {
 			continue
@@ -214,6 +316,16 @@ func apply(r *os.Root, actions []Action, desired map[string]Output, tracked map[
 			return fmt.Errorf("%s %s: %w", a.Op, a.Path, err)
 		}
 		delete(tracked, a.Path)
+	}
+	for _, plan := range plans {
+		if err := plan.apply(r); err != nil {
+			return fmt.Errorf("update %s: %w", plan.path, err)
+		}
+		if len(plan.tracked) == 0 {
+			delete(next.shared, plan.path)
+		} else {
+			next.shared[plan.path] = plan.tracked
+		}
 	}
 	for _, a := range actions {
 		out := desired[a.Path]
@@ -237,35 +349,54 @@ func apply(r *os.Root, actions []Action, desired map[string]Output, tracked map[
 //     macOS and Windows;
 //   - a path inside another output. Inside a symlink it would be written
 //     through the link, over a file the run never looked at.
-func index(outputs []Output) (map[string]Output, error) {
+func index(outputs []Output) (map[string]Output, map[string][]part, error) {
 	desired := map[string]Output{}
+	shared := map[string][]part{}
 	// folded maps a path without regard to letter case to the path as given.
 	folded := map[string]string{}
 	for _, out := range outputs {
 		clean, err := cleanPath(out.Path)
 		if err != nil {
-			return nil, fmt.Errorf("output %q: %w", out.Path, err)
+			return nil, nil, fmt.Errorf("output %q: %w", out.Path, err)
 		}
-		if out.Kind != KindFile && out.Kind != KindSymlink {
-			return nil, fmt.Errorf("output %q: unknown kind %q", out.Path, out.Kind)
+		if out.Kind != KindFile && out.Kind != KindSymlink && out.Kind != KindSharedJSON {
+			return nil, nil, fmt.Errorf("output %q: unknown kind %q", out.Path, out.Kind)
 		}
-		if _, dup := desired[clean]; dup {
-			return nil, fmt.Errorf("output %q is generated more than once", clean)
+		_, isWhole := desired[clean]
+		parts, isShared := shared[clean]
+		if isWhole || isShared && out.Kind != KindSharedJSON {
+			return nil, nil, fmt.Errorf("output %q is generated more than once", clean)
+		}
+		if isShared || out.Kind == KindSharedJSON {
+			// Several adapters may add parts to one shared file.
+			for _, raw := range out.Parts {
+				if parts, err = addPart(parts, raw); err != nil {
+					return nil, nil, fmt.Errorf("output %q: %w", clean, err)
+				}
+			}
+		}
+		if isShared {
+			shared[clean] = parts
+			continue
 		}
 		if other, dup := folded[fold(clean)]; dup {
-			return nil, fmt.Errorf("outputs %q and %q differ only by letter case", other, clean)
+			return nil, nil, fmt.Errorf("outputs %q and %q differ only by letter case", other, clean)
 		}
-		desired[clean] = out
+		if out.Kind == KindSharedJSON {
+			shared[clean] = parts
+		} else {
+			desired[clean] = out
+		}
 		folded[fold(clean)] = clean
 	}
 	for key, p := range folded {
 		for parent := path.Dir(key); parent != "."; parent = path.Dir(parent) {
 			if other, ok := folded[parent]; ok {
-				return nil, fmt.Errorf("output %q lies inside output %q", p, other)
+				return nil, nil, fmt.Errorf("output %q lies inside output %q", p, other)
 			}
 		}
 	}
-	return desired, nil
+	return desired, shared, nil
 }
 
 // fold returns p in a form that is equal for paths that differ only by letter
@@ -320,12 +451,23 @@ type diskState struct {
 }
 
 // inspect reports what a run finds at p once it has removed the files in
-// removed. It looks at every folder on the way and stops at the first one
-// that is missing, removed, or not a real folder.
+// removed, with the record of what is there.
+func inspect(r *os.Root, p string, removed []fs.FileInfo) (diskState, error) {
+	state, err := locate(r, p, removed)
+	if err != nil || !state.exists {
+		return state, err
+	}
+	return inspectLast(r, filepath.FromSlash(p), state.info)
+}
+
+// locate reports whether a run finds something at p once it has removed the
+// files in removed. It does not read what is there. It looks at every folder
+// on the way and stops at the first one that is missing, removed, or not a
+// real folder.
 //
 // Removed files are told apart by identity, not by name, because the
 // filesystem decides whether "a.md" and "A.md" are one file.
-func inspect(r *os.Root, p string, removed []fs.FileInfo) (diskState, error) {
+func locate(r *os.Root, p string, removed []fs.FileInfo) (diskState, error) {
 	name := filepath.FromSlash(p)
 	for end := 0; end < len(p); {
 		if next := strings.IndexByte(p[end+1:], '/'); next >= 0 {
@@ -346,7 +488,7 @@ func inspect(r *os.Root, p string, removed []fs.FileInfo) (diskState, error) {
 			return diskState{}, nil
 		}
 		if end == len(p) {
-			return inspectLast(r, name, info)
+			return diskState{exists: true, info: info}, nil
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
 			// Looking through the link makes the root refuse one that leaves

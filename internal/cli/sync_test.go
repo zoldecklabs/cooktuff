@@ -207,6 +207,82 @@ func TestSyncCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("reports the parts of a shared file and exits 1 on a conflict in one", func(t *testing.T) {
+		root := project(t, `["claude-code", "codex"]`)
+		settings := filepath.Join(root, ".claude", "settings.json")
+		writeFile(t, settings, `{"model":"mine","hooks":{"PreToolUse":[{"matcher":"Edit"}]}}`)
+		hook := generate.Element([]byte(`{"matcher":"Bash"}`), "hooks", "PreToolUse")
+		// Two adapters add parts to the same file.
+		register(t, fakeAdapter{name: config.HarnessClaudeCode, outputs: []generate.Output{
+			generate.SharedJSON(".claude/settings.json", hook),
+		}})
+		register(t, fakeAdapter{name: config.HarnessCodex, outputs: []generate.Output{
+			generate.SharedJSON(".claude/settings.json", generate.Member([]byte(`"ours"`), "model"), generate.Member([]byte(`true`), "env", "COOKTUFF")),
+		}})
+		want := "create .claude/settings.json /env/COOKTUFF\n" +
+			"create .claude/settings.json /hooks/PreToolUse/-\n" +
+			"conflict .claude/settings.json /model: exists and was not created by cooktuff\n" +
+			"sync: create 2, conflict 1\n"
+
+		code, stdout, stderr := runSync(t, root, "--dry-run")
+
+		if code != 1 || stdout != want || stderr != "" {
+			t.Errorf("dry run: code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, want)
+		}
+
+		code, stdout, stderr = runSync(t, root)
+
+		if code != 1 || stdout != want || stderr != "" {
+			t.Errorf("code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, want)
+		}
+		wantFile := `{
+  "model": "mine",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit"
+      },
+      {
+        "matcher": "Bash"
+      }
+    ]
+  },
+  "env": {
+    "COOKTUFF": true
+  }
+}
+`
+		if got := readFile(t, settings); got != wantFile {
+			t.Errorf("settings = %q, want %q", got, wantFile)
+		}
+
+		code, stdout, stderr = runSync(t, root)
+
+		want = "conflict .claude/settings.json /model: exists and was not created by cooktuff\nsync: unchanged 2, conflict 1\n"
+		if code != 1 || stdout != want || stderr != "" {
+			t.Errorf("second run: code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, want)
+		}
+	})
+
+	t.Run("fails on clashing parts of a shared file without writing", func(t *testing.T) {
+		root := project(t, `["claude-code"]`)
+		register(t, fakeAdapter{name: config.HarnessClaudeCode, outputs: []generate.Output{
+			agent,
+			generate.SharedJSON(".claude/settings.json", generate.Member([]byte(`1`), "a")),
+			generate.SharedJSON(".claude/settings.json", generate.Member([]byte(`2`), "a")),
+		}})
+
+		code, stdout, stderr := runSync(t, root)
+
+		want := "cooktuff: output \".claude/settings.json\": part /a is wanted with two different values\n"
+		if code != 1 || stdout != "" || stderr != want {
+			t.Errorf("code = %d, stdout = %q, stderr = %q; want 1, empty, %q", code, stdout, stderr, want)
+		}
+		if _, err := os.Lstat(filepath.Join(root, ".claude")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf(".claude exists after a failed run (err = %v)", err)
+		}
+	})
+
 	t.Run("uses the project root from a nested folder", func(t *testing.T) {
 		root := project(t, `["claude-code"]`)
 		nested := filepath.Join(root, "packages", "api")

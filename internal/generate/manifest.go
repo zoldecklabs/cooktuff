@@ -17,7 +17,9 @@ const ownDir = ".cooktuff"
 // manifestPath is where the manifest lives, relative to the project root.
 const manifestPath = ownDir + "/manifest.json"
 
-const manifestVersion = 1
+// manifestVersion is the version written. Version 1 had no shared files and
+// is still read.
+const manifestVersion = 2
 
 // manifest records every path cooktuff wrote and what it wrote there. It is
 // the marker of ownership, because formats such as JSON cannot carry a
@@ -27,50 +29,94 @@ type manifest struct {
 	// Outputs is keyed by project-relative path. encoding/json writes map
 	// keys in sorted order, which keeps the file stable.
 	Outputs map[string]record `json:"outputs"`
+	// Shared lists, per shared file, the parts of it that cooktuff wrote.
+	Shared map[string][]partRecord `json:"shared,omitempty"`
 }
 
-// loadManifest returns the recorded outputs and the manifest bytes as read.
+// ownership is what the manifest says cooktuff owns: whole paths, and parts
+// of shared files.
+type ownership struct {
+	outputs map[string]record
+	shared  map[string][]partRecord
+}
+
+// loadManifest returns the recorded ownership and the manifest bytes as read.
 // A missing manifest is an empty one; an invalid manifest is an error, because
 // guessing ownership could destroy user files.
-func loadManifest(r *os.Root) (map[string]record, []byte, error) {
+func loadManifest(r *os.Root) (ownership, []byte, error) {
+	owned := ownership{outputs: map[string]record{}, shared: map[string][]partRecord{}}
 	data, err := r.ReadFile(filepath.FromSlash(manifestPath))
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]record{}, nil, nil
+		return owned, nil, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("read manifest %s: %w", manifestPath, err)
+		return owned, nil, fmt.Errorf("read manifest %s: %w", manifestPath, err)
+	}
+	corrupt := func(format string, args ...any) (ownership, []byte, error) {
+		return owned, nil, fmt.Errorf("manifest %s is corrupt: %s", manifestPath, fmt.Sprintf(format, args...))
 	}
 
 	var m manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, nil, fmt.Errorf("manifest %s is corrupt: %w", manifestPath, err)
+		return corrupt("%v", err)
 	}
-	if m.Version != manifestVersion {
-		return nil, nil, fmt.Errorf("manifest %s: unsupported version %d (this cooktuff supports %d)", manifestPath, m.Version, manifestVersion)
+	if m.Version != 1 && m.Version != manifestVersion {
+		return owned, nil, fmt.Errorf("manifest %s: unsupported version %d (this cooktuff supports up to %d)", manifestPath, m.Version, manifestVersion)
 	}
 	for p, rec := range m.Outputs {
 		// The manifest decides what may be deleted, so its paths get the same
 		// checks as outputs.
 		if clean, err := cleanPath(p); err != nil || clean != p {
-			return nil, nil, fmt.Errorf("manifest %s is corrupt: invalid path %q", manifestPath, p)
+			return corrupt("invalid path %q", p)
 		}
 		if rec.Kind != KindFile && rec.Kind != KindSymlink {
-			return nil, nil, fmt.Errorf("manifest %s is corrupt: %s: unknown kind %q", manifestPath, p, rec.Kind)
+			return corrupt("%s: unknown kind %q", p, rec.Kind)
 		}
+		owned.outputs[p] = rec
 	}
-	if m.Outputs == nil {
-		m.Outputs = map[string]record{}
+	if m.Version == 1 {
+		return owned, data, nil
 	}
-	return m.Outputs, data, nil
+	for p, parts := range m.Shared {
+		if clean, err := cleanPath(p); err != nil || clean != p {
+			return corrupt("invalid path %q", p)
+		}
+		if _, whole := m.Outputs[p]; whole {
+			return corrupt("%s is both a whole path and a shared file", p)
+		}
+		seen := map[string]bool{}
+		for _, rec := range parts {
+			if rec.Kind != partMember && rec.Kind != partElement {
+				return corrupt("%s: unknown part kind %q", p, rec.Kind)
+			}
+			if len(rec.Path) == 0 || rec.Hash == "" {
+				return corrupt("%s: a part has no path or no hash", p)
+			}
+			// A member is recorded once; an element once per value.
+			id := rec.label()
+			if rec.Kind == partElement {
+				id += rec.Hash
+			}
+			if seen[id] {
+				return corrupt("%s: part %s is recorded twice", p, rec.label())
+			}
+			seen[id] = true
+		}
+		owned.shared[p] = parts
+	}
+	return owned, data, nil
 }
 
 // saveManifest writes the manifest unless that would change nothing. existing
 // holds the bytes on disk, nil when there is no manifest.
-func saveManifest(r *os.Root, outputs map[string]record, existing []byte) error {
-	if existing == nil && len(outputs) == 0 {
+func saveManifest(r *os.Root, owned ownership, existing []byte) error {
+	if existing == nil && len(owned.outputs) == 0 && len(owned.shared) == 0 {
 		return nil
 	}
-	data, err := json.MarshalIndent(manifest{Version: manifestVersion, Outputs: outputs}, "", "  ")
+	for _, parts := range owned.shared {
+		sortParts(parts)
+	}
+	data, err := json.MarshalIndent(manifest{Version: manifestVersion, Outputs: owned.outputs, Shared: owned.shared}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode manifest: %w", err)
 	}
