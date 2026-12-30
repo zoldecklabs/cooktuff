@@ -70,8 +70,11 @@ func populate(t *testing.T, env *cli.Env) {
 	}
 }
 
-// snapshot records every path below the roots with its mode, size and
-// modification time.
+// snapshot records every path below the roots: a file with its mode, size
+// and modification time, a folder with its mode only. A write inside a folder
+// shows as a new, changed, or missing path. The folder's own time is left
+// out because Windows updates it late: it can still change after the test
+// has finished writing its files, with no write in between.
 func snapshot(t *testing.T, roots ...string) map[string]string {
 	t.Helper()
 	seen := map[string]string{}
@@ -84,9 +87,9 @@ func snapshot(t *testing.T, roots ...string) map[string]string {
 			if err != nil {
 				return err
 			}
-			seen[path] = info.Mode().String() + " " + info.ModTime().String()
+			seen[path] = info.Mode().String()
 			if !d.IsDir() {
-				seen[path] += " " + strings.Repeat("x", int(info.Size()))
+				seen[path] += " " + info.ModTime().String() + " " + strings.Repeat("x", int(info.Size()))
 			}
 			return nil
 		})
