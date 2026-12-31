@@ -1,0 +1,33 @@
+# A harness may start the hook in surroundings cooktuff cannot work in, for
+# example without a home folder. The hook then says nothing and does not
+# fail, so the session starts; every other command still reports the problem.
+env HOME=
+env USERPROFILE=
+env AppData=
+env XDG_CONFIG_HOME=
+
+exec cooktuff hook session-start
+! stdout .
+! stderr .
+
+exec cooktuff hook session-end --anything
+! stdout .
+! stderr .
+
+exitcode 1 cooktuff config
+stderr '^cooktuff: find application folder: '
+! stdout .
+
+-- project/.cooktuff/config.toml --
+version = 1
+
+[memory]
+location = "repo"
+-- project/.cooktuff/memory/use-tabs.md --
+---
+title: Use tabs
+description: Go files use tabs
+type: convention
+created: 2026-12-29
+updated: 2026-12-29
+---

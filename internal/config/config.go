@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -98,11 +99,15 @@ func Load(paths Paths) (Config, error) {
 }
 
 func apply(cfg *Config, path string) error {
-	var f file
-	md, err := toml.DecodeFile(path, &f)
+	data, err := read(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("config %s: %w", path, err)
+	}
+	var f file
+	md, err := toml.Decode(string(data), &f)
 	if err != nil {
 		return fmt.Errorf("parse config %s: %w", path, err)
 	}
@@ -131,6 +136,45 @@ func apply(cfg *Config, path string) error {
 		cfg.Update.Check = *check
 	}
 	return nil
+}
+
+// maxSize is the most bytes a config file may have. A real one has a few
+// hundred.
+const maxSize = 1 << 20
+
+// read returns the content of the config file at path. A project config may
+// come from a repository nobody checked, and git stores links, so the file
+// is read only when it is a regular file of a sane size. A link is followed,
+// because people keep their global config in another folder and link it; a
+// device or a pipe, which could block or never end, is never opened.
+func read(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // the file is only read
+	// The file may have been replaced since Stat looked at it.
+	if info, err = f.Stat(); err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSize {
+		return nil, errors.New("larger than 1 MiB")
+	}
+	return data, nil
 }
 
 // FindProject returns the path of the nearest project config file in dir or

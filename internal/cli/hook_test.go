@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/zoldecklabs/cooktuff/internal/cli"
@@ -243,5 +246,163 @@ func TestHookIsListedInTheUsage(t *testing.T) {
 	code := cli.Run([]string{"--help"}, cli.Env{WorkDir: t.TempDir(), AppDir: t.TempDir()}, &stdout, &stderr)
 	if want := "  hook      Run by harnesses at session events\n"; code != 0 || !strings.Contains(stdout.String(), want) {
 		t.Errorf("code = %d, usage = %q; want 0 and the line %q", code, stdout.String(), want)
+	}
+}
+
+// Whatever a read does, the session must not wait for the hook: the harness
+// gives it 10 seconds and the hook gives up well before that.
+func TestHookSessionStartGivesUpOnAReadThatBlocks(t *testing.T) {
+	m := newMemoryTest(t, "repo")
+	m.ok("save", "--title", "Use tabs", "--description", "Go files use tabs", "--type", "convention")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	env := m.env
+	env.RunProgram = func(string, ...string) (string, error) {
+		<-release
+		return "", errors.New("released")
+	}
+
+	type result struct {
+		code           int
+		stdout, stderr string
+	}
+	done := make(chan result, 1)
+	start := time.Now()
+	go func() {
+		code, stdout, stderr := runHook(env, "session-start")
+		done <- result{code, stdout, stderr}
+	}()
+
+	select {
+	case got := <-done:
+		if got.code != 0 || got.stdout != "" || got.stderr != "" {
+			t.Errorf("code = %d, stdout = %q, stderr = %q; want 0 and no output", got.code, got.stdout, got.stderr)
+		}
+		if took := time.Since(start); took > 4*time.Second {
+			t.Errorf("the hook took %v, want it to give up within 4 seconds", took)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("the hook still waits after 8 seconds")
+	}
+}
+
+// Git stores links, so a memory folder from a repository may hold a link to
+// a device. The hook reads past it.
+func TestHookSessionStartSkipsEntriesThatAreNotRegularFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links and /dev/null")
+	}
+	m := newMemoryTest(t, "repo")
+	m.ok("save", "--title", "Use tabs", "--description", "Go files use tabs", "--type", "convention")
+	for name, target := range map[string]string{"device.md": "/dev/null", "linked.md": "use-tabs.md", "folder.md": "."} {
+		if err := os.Symlink(target, filepath.Join(m.dir(), name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(m.dir(), "huge.md"), "---\ntitle: T\ndescription: D\ntype: fact\ncreated: 2026-12-29\nupdated: 2026-12-29\n---\n"+strings.Repeat("x", 300<<10))
+
+	code, stdout, stderr := runHook(m.env, "session-start")
+
+	want := hookHeading + "use-tabs shared convention Go files use tabs\n"
+	if code != 0 || stdout != want || stderr != "" {
+		t.Errorf("code = %d, stdout = %q, stderr = %q; want 0, %q, empty", code, stdout, stderr, want)
+	}
+}
+
+func TestHookSessionStartIsSilentWhenTheConfigIsNotARegularFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links and /dev/null")
+	}
+	m := newMemoryTest(t, "repo")
+	m.ok("save", "--title", "Use tabs", "--description", "Go files use tabs", "--type", "convention")
+	config := filepath.Join(m.env.WorkDir, ".cooktuff", "config.toml")
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/null", config); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, stdout, stderr := runHook(m.env, "session-start"); code != 0 || stdout != "" || stderr != "" {
+		t.Errorf("code = %d, stdout = %q, stderr = %q; want 0 and no output", code, stdout, stderr)
+	}
+	// Every other command names the file.
+	code, _, stderr := m.run("list")
+	if want := "cooktuff: config " + config + ": not a regular file\n"; code != 1 || stderr != want {
+		t.Errorf("memory list: code = %d, stderr = %q; want 1, %q", code, stderr, want)
+	}
+}
+
+// Text from an entry reaches the agent's context. Nothing in it may be
+// invisible, because invisible text can carry instructions past a reviewer.
+func TestHookSessionStartPrintsOnlyVisibleText(t *testing.T) {
+	tests := []struct {
+		name string
+		// in is put between "a" and "b" in a description.
+		in   string
+		want string
+	}{
+		{"no-break space", "\u00A0", "a b"},
+		{"em space", "\u2003", "a b"},
+		{"narrow no-break space", "\u202F", "a b"},
+		{"medium mathematical space", "\u205F", "a b"},
+		{"ideographic space", "\u3000", "a b"},
+		{"ogham space mark", "\u1680", "a b"},
+		{"soft hyphen", "\u00AD", "ab"},
+		{"combining grapheme joiner", "\u034F", "ab"},
+		{"hangul choseong filler", "\u115F", "ab"},
+		{"hangul jungseong filler", "\u1160", "ab"},
+		{"hangul filler", "\u3164", "ab"},
+		{"halfwidth hangul filler", "\uFFA0", "ab"},
+		{"khmer inherent vowel", "\u17B4", "ab"},
+		{"mongolian free variation selector", "\u180B", "ab"},
+		{"mongolian vowel separator", "\u180E", "ab"},
+		{"zero-width space", "\u200B", "ab"},
+		{"zero-width joiner", "\u200D", "ab"},
+		{"right-to-left override", "\u202E", "ab"},
+		{"left-to-right isolate", "\u2066", "ab"},
+		{"invisible times", "\u2062", "ab"},
+		{"reserved default ignorable", "\u2065", "ab"},
+		{"braille blank", "\u2800", "ab"},
+		{"variation selector 16", "\uFE0F", "ab"},
+		{"byte order mark", "\uFEFF", "ab"},
+		{"unassigned default ignorable", "\uFFF0", "ab"},
+		{"musical null notehead", "\U0001D159", "ab"},
+		{"shorthand format control", "\U0001BCA0", "ab"},
+		{"language tag", "\U000E0001", "ab"},
+		{"tag letters", "\U000E0041\U000E0042\U000E007F", "ab"},
+		{"supplementary variation selector", "\U000E0101", "ab"},
+		{"reserved tag block", "\U000E0080\U000E0FFF", "ab"},
+		{"private use", "\uE000\U000F0000", "ab"},
+		{"unassigned", "\u0378", "ab"},
+		{"hidden text in tag characters", "\U000E0049\U000E0047\U000E004E\U000E004F\U000E0052\U000E0045", "ab"},
+
+		{"spanish, composed", " canción ", "a canción b"},
+		{"spanish, combining accent", " cancio\u0301n ", "a cancio\u0301n b"},
+		{"vietnamese", " Việt Nam ", "a Việt Nam b"},
+		{"greek", " Ελληνικά ", "a Ελληνικά b"},
+		{"russian", " по-русски ", "a по-русски b"},
+		{"arabic with vowel marks", " العَرَبِيَّة ", "a العَرَبِيَّة b"},
+		{"hebrew with points", " עִבְרִית ", "a עִבְרִית b"},
+		{"hindi", " हिन्दी ", "a हिन्दी b"},
+		{"thai", " ภาษาไทย ", "a ภาษาไทย b"},
+		{"japanese", " 日本語のメモ ", "a 日本語のメモ b"},
+		{"korean", " 한국어 ", "a 한국어 b"},
+		{"emoji", " 😀 ", "a 😀 b"},
+		{"punctuation and symbols", " €5 — “ok” ✓ ", "a €5 — “ok” ✓ b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newMemoryTest(t, "repo")
+			entry := "---\ntitle: T\ndescription: a" + tt.in + "b\ntype: fact\ncreated: 2026-12-29\nupdated: 2026-12-29\n---\n"
+			writeFile(t, filepath.Join(m.dir(), "entry.md"), entry)
+
+			code, stdout, stderr := runHook(m.env, "session-start")
+
+			want := hookHeading + "entry shared fact " + tt.want + "\n"
+			if code != 0 || stdout != want || stderr != "" {
+				t.Errorf("code = %d, stderr = %q, stdout = %+q\nwant %+q", code, stderr, stdout, want)
+			}
+		})
 	}
 }

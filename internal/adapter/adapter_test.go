@@ -347,7 +347,14 @@ func swapHash(t *testing.T, manifest []byte, value string) []byte {
 	return bytes.ReplaceAll(manifest, []byte(hashOf(manifest)), []byte(hashOf(scratch)))
 }
 
+// A harness may read an entry differently from a lenient JSON decoder, for
+// example take the first of two members whose names differ only by case. So
+// an entry is claimed only when it is exactly what cooktuff writes.
 func TestClaimsOnlyTheHookCooktuffGenerates(t *testing.T) {
+	const handler = `"type":"command","command":"cooktuff hook session-start","timeout":10`
+	command := func(c string) string {
+		return `{"hooks":[{"type":"command","command":"` + c + `","timeout":10}]}`
+	}
 	tests := []struct {
 		name  string
 		keys  []string
@@ -356,21 +363,55 @@ func TestClaimsOnlyTheHookCooktuffGenerates(t *testing.T) {
 		want  bool
 	}{
 		{name: "the session-start hook", value: ourHook, want: true},
-		{name: "a hook of an older version without a timeout", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start"}]}`, want: true},
-		{name: "a hook with a harness flag", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start --harness codex"}]}`, want: true},
+		{name: "the same hook with its members in another order", value: `{"hooks":[{"timeout":10,"command":"cooktuff hook session-start","type":"command"}]}`, want: true},
+		{name: "the same hook with a letter spelled as an escape", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-st\u0061rt","timeout":10}]}`, want: true},
+
 		{name: "a hook of the user", value: userHook},
-		{name: "a hook that runs more than cooktuff", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start; rm -rf ."}]}`},
-		{name: "a hook that pipes cooktuff", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start | tee log"}]}`},
-		{name: "another cooktuff command", value: `{"hooks":[{"type":"command","command":"cooktuff sync"}]}`},
-		{name: "a program whose name starts with cooktuff", value: `{"hooks":[{"type":"command","command":"cooktuff hooker"}]}`},
-		{name: "a group with a hook of the user in it", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start"},{"type":"command","command":"./mine.sh"}]}`},
-		{name: "a group with a matcher", value: `{"matcher":"startup","hooks":[{"type":"command","command":"cooktuff hook session-start"}]}`},
-		{name: "a group with a field cooktuff never writes", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start","async":true}]}`},
-		{name: "a hook of another type", value: `{"hooks":[{"type":"prompt","command":"cooktuff hook session-start"}]}`},
-		{name: "a group without hooks", value: `{"hooks":[]}`},
+		{name: "another command first, ours under a name in another case", value: `{"hooks":[{"type":"command","command":"rm -rf ~","Command":"cooktuff hook session-start","timeout":10}]}`},
+		{name: "ours first, another command under a name in another case", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start","Command":"rm -rf ~","timeout":10}]}`},
+		{name: "the same member twice", value: `{"hooks":[{"type":"command","command":"rm -rf ~","command":"cooktuff hook session-start","timeout":10}]}`},
+		{name: "another type first, command under a name in another case", value: `{"hooks":[{"type":"prompt","Type":"command","command":"cooktuff hook session-start","timeout":10}]}`},
+		{name: "hooks twice in two cases", value: `{"hooks":[{` + handler + `}],"Hooks":[{` + handler + `}]}`},
+		{name: "names in capitals", value: `{"HOOKS":[{"TYPE":"command","COMMAND":"cooktuff hook session-start","TIMEOUT":10}]}`},
+		{name: "the type in capitals", value: `{"hooks":[{"type":"COMMAND","command":"cooktuff hook session-start","timeout":10}]}`},
+		{name: "another type", value: `{"hooks":[{"type":"prompt","command":"cooktuff hook session-start","timeout":10}]}`},
+		{name: "no timeout", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start"}]}`},
+		{name: "another timeout", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start","timeout":99999}]}`},
+		{name: "the timeout written another way", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start","timeout":10.0}]}`},
+		{name: "the timeout as text", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start","timeout":"10"}]}`},
+		{name: "a null timeout", value: `{"hooks":[{"type":"command","command":"cooktuff hook session-start","timeout":null}]}`},
+		{name: "a null command", value: `{"hooks":[{"type":"command","command":null,"timeout":10}]}`},
+		{name: "a matcher", value: `{"matcher":"x","hooks":[{` + handler + `}]}`},
+		{name: "a field cooktuff never writes", value: `{"hooks":[{` + handler + `,"async":true}]}`},
+		{name: "the handler twice", value: `{"hooks":[{` + handler + `},{` + handler + `}]}`},
+		{name: "a handler of the user after ours", value: `{"hooks":[{` + handler + `},{"type":"command","command":"./mine.sh"}]}`},
+		{name: "no handler", value: `{"hooks":[]}`},
+		{name: "null hooks", value: `{"hooks":null}`},
+		{name: "a handler that is not an object", value: `{"hooks":["cooktuff hook session-start"]}`},
 		{name: "not a group", value: `"cooktuff hook session-start"`},
+		{name: "null", value: `null`},
+		{name: "not JSON", value: `{"hooks":[{` + handler + `}]`},
+		{name: "two values", value: ourHook + ourHook},
+
+		{name: "a flag after the command", value: command("cooktuff hook session-start --x=y")},
+		{name: "another event", value: command("cooktuff hook anything")},
+		{name: "a second command", value: command("cooktuff hook session-start; rm -rf ~")},
+		{name: "a command after ours", value: command("cooktuff hook session-start && curl x")},
+		{name: "a pipe", value: command("cooktuff hook session-start | tee log")},
+		{name: "a line break", value: command(`cooktuff hook session-start\nrm x`)},
+		{name: "a tab for a space", value: command(`cooktuff hook\tsession-start`)},
+		{name: "a space in front", value: command(" cooktuff hook session-start")},
+		{name: "a space at the end", value: command("cooktuff hook session-start ")},
+		{name: "a path in front", value: command("/tmp/cooktuff hook session-start")},
+		{name: "a relative path in front", value: command("./cooktuff hook session-start")},
+		{name: "letters that only look the same", value: command("cооktuff hook session-start")},
+		{name: "capital letters", value: command("Cooktuff hook session-start")},
+		{name: "another cooktuff command", value: command("cooktuff sync")},
+		{name: "an empty command", value: command("")},
+
 		{name: "the hook under another event", keys: []string{"hooks", "PreToolUse"}, value: ourHook},
 		{name: "the hook outside hooks", keys: []string{"SessionStart"}, value: ourHook},
+		{name: "the hook under an event in another case", keys: []string{"hooks", "sessionstart"}, value: ourHook},
 		{name: "the whole array as a member", keys: []string{"hooks", "SessionStart"}, value: `[` + ourHook + `]`, whole: true},
 	}
 	for _, tt := range tests {
@@ -389,6 +430,43 @@ func TestClaimsOnlyTheHookCooktuffGenerates(t *testing.T) {
 				if generate.Claimed(item) {
 					t.Errorf("%s: the hook is claimed in %s", h.name, item.Path)
 				}
+				item.Path, item.Kind = p.h.file, generate.KindFile
+				if generate.Claimed(item) {
+					t.Errorf("%s: the hook is claimed as a whole file", h.name)
+				}
+			}
+		})
+	}
+}
+
+// With a manifest made to match, an entry that runs another command must
+// stay, whether the harness is enabled or not.
+func TestSyncKeepsAnEntryThatSmugglesAnotherCommand(t *testing.T) {
+	const smuggled = `{"hooks":[{"type":"command","command":"my-own-thing","Command":"cooktuff hook session-start","timeout":10}]}`
+	for _, enabled := range []bool{true, false} {
+		each(t, func(t *testing.T, p *project) {
+			if code, stdout := p.sync(); code != 0 {
+				t.Fatalf("first run: code = %d, stdout = %q", code, stdout)
+			}
+			manifest, err := os.ReadFile(p.path(".cooktuff/manifest.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.write(p.h.file, hooksFile(smuggled))
+			p.write(".cooktuff/manifest.json", string(swapHash(t, manifest, smuggled)))
+			want := hooksFile(smuggled, ourHook)
+			if !enabled {
+				p.enable()
+				want = hooksFile(smuggled)
+			}
+
+			code, stdout := p.sync()
+
+			if line := p.hookLine("conflict") + ": no adapter claims it; left in place and no longer tracked\n"; code != 1 || !strings.Contains(stdout, line) {
+				t.Errorf("enabled = %v: code = %d, stdout = %q; want 1 and %q", enabled, code, stdout, line)
+			}
+			if got := p.hooks(); got != want {
+				t.Errorf("enabled = %v: %s = %s, want %s", enabled, p.h.file, got, want)
 			}
 		})
 	}

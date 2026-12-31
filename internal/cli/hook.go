@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/zoldecklabs/cooktuff/internal/memory"
@@ -60,16 +61,36 @@ func runHook(args []string, env Env, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
+// hookTimeout is how long the session-start hook works before it gives up.
+// The harness would stop it after 10 seconds and report a failed hook; a
+// hook that gives up says nothing, and the session starts without the list.
+const hookTimeout = 2 * time.Second
+
 // hookSessionStart prints the heading and the lines of `cooktuff memory
-// list`, or nothing when there is no project, no entry, or an error.
+// list`, or nothing when there is no project, no entry, an error, or no
+// answer within hookTimeout. The files it reads may come from a repository
+// nobody checked, and it runs git, so the work is not trusted to end: when
+// the time is up it is left behind and the process exits.
 func hookSessionStart(env Env, stdout io.Writer) {
+	done := make(chan string, 1)
+	go func() { done <- memoryBlock(env) }()
+	select {
+	case block := <-done:
+		// One write, so a harness never sees half a block.
+		_, _ = io.WriteString(stdout, block)
+	case <-time.After(hookTimeout):
+	}
+}
+
+// memoryBlock returns what the session-start hook prints, "" for nothing.
+func memoryBlock(env Env) string {
 	c := &memoryCall{name: "list", env: env, stdout: io.Discard, stderr: io.Discard}
 	if !c.open() {
-		return
+		return ""
 	}
 	entries, omitted, err := c.listed(memory.Filter{})
 	if err != nil || len(entries) == 0 {
-		return
+		return ""
 	}
 
 	var b strings.Builder
@@ -77,7 +98,7 @@ func hookSessionStart(env Env, stdout io.Writer) {
 	// Room is kept for the last line, with a count of any length.
 	room := hookBudget - len(hookHeading) - len(fmt.Sprintf(hookMore, len(entries)+omitted))
 	for i, e := range entries {
-		line := printable(memoryLine(e)) + "\n"
+		line := visible(memoryLine(e)) + "\n"
 		if len(line) > room {
 			omitted += len(entries) - i
 			break
@@ -88,17 +109,41 @@ func hookSessionStart(env Env, stdout io.Writer) {
 	if omitted > 0 {
 		fmt.Fprintf(&b, hookMore, omitted)
 	}
-	// One write, so a harness never sees half a block.
-	_, _ = io.WriteString(stdout, b.String())
+	return b.String()
 }
 
-// printable returns s without the characters that could change how the
-// text around it is read: control characters, which include line breaks and
-// terminal escapes, the Unicode line separators, and invisible format
-// characters such as the ones that reverse the text direction.
-func printable(s string) string {
+// blank holds the code points that are drawn as nothing and that no Unicode
+// property used in visible singles out.
+var blank = &unicode.RangeTable{
+	R16: []unicode.Range16{{Lo: 0x2800, Hi: 0x2800, Stride: 1}},   // braille pattern blank
+	R32: []unicode.Range32{{Lo: 0x1D159, Hi: 0x1D159, Stride: 1}}, // musical symbol null notehead
+}
+
+// visible returns s with only what a reader can see, on one line. Text from
+// an entry goes into the agent's context, and a reviewer of the entry must
+// see all of it, so everything invisible is dropped:
+//   - what is not a letter, mark, number, punctuation, symbol, or space:
+//     control characters, which include line breaks and terminal escapes,
+//     format characters such as the ones that reverse the text direction or
+//     spell hidden text in tags, the line and paragraph separators, private
+//     use, and code points that are not assigned;
+//   - the rest of the Unicode property Default_Ignorable_Code_Point, which
+//     is drawn as nothing: variation selectors, the Hangul fillers, the
+//     combining grapheme joiner, and the reserved ranges;
+//   - the code points in blank.
+//
+// Every space separator becomes a plain space, so a space that does not
+// break or has another width cannot stand for something else. The combining
+// marks of real scripts stay. The zero-width joiners that some scripts and
+// emoji sequences use are format characters and go: the text stays readable
+// and may be drawn with other letter forms.
+func visible(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+		switch {
+		case unicode.Is(unicode.Zs, r):
+			return ' '
+		case !unicode.IsGraphic(r),
+			unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, blank):
 			return -1
 		}
 		return r
