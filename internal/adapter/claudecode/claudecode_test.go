@@ -30,11 +30,11 @@ func mkdir(t *testing.T, path string) {
 	}
 }
 
-func sync(t *testing.T, root string) (code int, stdout, stderr string) {
+func sync(t *testing.T, root string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	t.Cleanup(generate.Register(claudecode.Adapter{}))
 	var out, errOut bytes.Buffer
-	code = cli.Run([]string{"sync"}, cli.Env{WorkDir: root, AppDir: t.TempDir()}, &out, &errOut)
+	code = cli.Run(append([]string{"sync"}, args...), cli.Env{WorkDir: root, AppDir: t.TempDir()}, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -149,32 +149,67 @@ func TestSyncRemovesTheLinkWhenClaudeCodeIsDisabled(t *testing.T) {
 }
 
 // A manifest from the repository may say that cooktuff wrote a link of the
-// user. The hash of a link is easy to compute, so only the claim protects it.
+// user. The hash of a link is easy to compute, so only the claim protects it:
+// sync neither replaces the link while Claude Code is enabled nor deletes it
+// when it is not.
 func TestSyncKeepsALinkOfTheUserThatTheManifestClaims(t *testing.T) {
-	root := project(t)
-	// Claude Code is not enabled, so sync wants no link and would delete one
-	// that is cooktuff's.
-	if err := os.WriteFile(filepath.Join(root, ".cooktuff", "config.toml"), []byte("harnesses = []\n"), 0o644); err != nil {
-		t.Fatal(err)
+	const noClaim = "conflict .claude/skills: no adapter claims it; left in place and no longer tracked\n"
+	tests := []struct {
+		name      string
+		harnesses string
+		want      string
+		wantAgain string
+	}{
+		{
+			name:      "claude-code enabled",
+			harnesses: `["claude-code"]`,
+			want:      "create .claude/settings.json /hooks/SessionStart/-\n" + noClaim + "sync: create 1, conflict 1\n",
+			wantAgain: "conflict .claude/skills: exists and was not created by cooktuff\nsync: unchanged 1, conflict 1\n",
+		},
+		{name: "claude-code disabled", harnesses: `[]`, want: noClaim + "sync: conflict 1\n"},
 	}
-	mkdir(t, filepath.Join(root, "my", "skills"))
-	mkdir(t, filepath.Join(root, ".claude"))
-	if err := os.Symlink(filepath.Join("..", "my", "skills"), filepath.Join(root, ".claude", "skills")); err != nil {
-		t.Fatal(err)
-	}
-	// sha256 of "../my/skills".
-	manifest := `{"version": 2, "outputs": {".claude/skills": {"kind": "symlink", "hash": "sha256:59cd7c397c8c3ff578f47daa90e46135f90ca94387afaddb421f872851e7c167"}}}`
-	if err := os.WriteFile(filepath.Join(root, ".cooktuff", "manifest.json"), []byte(manifest), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := project(t)
+			if err := os.WriteFile(filepath.Join(root, ".cooktuff", "config.toml"), []byte("harnesses = "+tt.harnesses+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			mkdir(t, filepath.Join(root, "my", "skills"))
+			mkdir(t, filepath.Join(root, ".claude"))
+			if err := os.Symlink(filepath.Join("..", "my", "skills"), filepath.Join(root, ".claude", "skills")); err != nil {
+				t.Fatal(err)
+			}
+			// sha256 of "../my/skills".
+			manifest := `{"version": 2, "outputs": {".claude/skills": {"kind": "symlink", "hash": "sha256:59cd7c397c8c3ff578f47daa90e46135f90ca94387afaddb421f872851e7c167"}}}`
+			if err := os.WriteFile(filepath.Join(root, ".cooktuff", "manifest.json"), []byte(manifest), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			untouched := func(step string) {
+				t.Helper()
+				if target, err := os.Readlink(filepath.Join(root, ".claude", "skills")); err != nil || filepath.ToSlash(target) != "../my/skills" {
+					t.Errorf("%s: link = %q, %v; want the user's link untouched", step, target, err)
+				}
+			}
 
-	code, stdout, stderr := sync(t, root)
+			code, stdout, stderr := sync(t, root, "--dry-run")
+			if code != 1 || stdout != tt.want || stderr != "" {
+				t.Errorf("dry run: code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, tt.want)
+			}
+			untouched("dry run")
 
-	want := "conflict .claude/skills: no adapter claims it; left in place and no longer tracked\nsync: conflict 1\n"
-	if code != 1 || stdout != want || stderr != "" {
-		t.Errorf("code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, want)
-	}
-	if target, err := os.Readlink(filepath.Join(root, ".claude", "skills")); err != nil || filepath.ToSlash(target) != "../my/skills" {
-		t.Errorf("link = %q, %v; want the user's link untouched", target, err)
+			code, stdout, stderr = sync(t, root)
+			if code != 1 || stdout != tt.want || stderr != "" {
+				t.Errorf("code = %d, stdout = %q, stderr = %q; want 1, %q, empty", code, stdout, stderr, tt.want)
+			}
+			untouched("first run")
+
+			if tt.wantAgain != "" {
+				code, stdout, _ = sync(t, root)
+				if code != 1 || stdout != tt.wantAgain {
+					t.Errorf("second run: code = %d, stdout = %q; want 1, %q", code, stdout, tt.wantAgain)
+				}
+				untouched("second run")
+			}
+		})
 	}
 }

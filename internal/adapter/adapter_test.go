@@ -263,31 +263,54 @@ func TestSyncDoesNotWriteThroughALinkedFile(t *testing.T) {
 }
 
 // The manifest is a file in the repository, so it may say that cooktuff
-// wrote a hook of the user. Only the adapter's claim protects that hook.
+// wrote a hook of the user. Only the adapter's claim protects that hook:
+// sync neither replaces it with its own entry nor removes it.
 func TestSyncKeepsAUserHookThatTheManifestClaims(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
-		if code, stdout := p.sync(); code != 0 {
-			t.Fatalf("first run: code = %d, stdout = %q", code, stdout)
-		}
-		// The user replaces the hook, and the manifest is made to match.
-		manifest, err := os.ReadFile(p.path(".cooktuff/manifest.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.write(p.h.file, hooksFile(userHook))
-		p.write(".cooktuff/manifest.json", string(swapHash(t, manifest, userHook)))
-		p.enable()
+	const noClaim = ": no adapter claims it; left in place and no longer tracked\n"
+	tests := []struct {
+		name    string
+		enabled bool
+		// wantHooks is the SessionStart array after the run.
+		wantHooks string
+	}{
+		{name: "harness enabled", enabled: true, wantHooks: hooksFile(userHook, ourHook)},
+		{name: "harness disabled", wantHooks: hooksFile(userHook)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			each(t, func(t *testing.T, p *project) {
+				if code, stdout := p.sync(); code != 0 {
+					t.Fatalf("first run: code = %d, stdout = %q", code, stdout)
+				}
+				// The user replaces the hook, and the manifest is made to match.
+				manifest, err := os.ReadFile(p.path(".cooktuff/manifest.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.write(p.h.file, hooksFile(userHook))
+				p.write(".cooktuff/manifest.json", string(swapHash(t, manifest, userHook)))
+				if !tt.enabled {
+					p.enable()
+				}
 
-		code, stdout := p.sync()
+				_, predicted := p.sync("--dry-run")
+				if got := p.hooks(); got != hooksFile(userHook) {
+					t.Errorf("dry run: %s = %s, want it untouched", p.h.file, got)
+				}
+				code, stdout := p.sync()
 
-		want := p.hookLine("conflict") + ": no adapter claims it; left in place and no longer tracked\n"
-		if code != 1 || !strings.Contains(stdout, want) {
-			t.Errorf("code = %d, stdout = %q; want 1 and %q", code, stdout, want)
-		}
-		if got := p.hooks(); got != hooksFile(userHook) {
-			t.Errorf("%s = %s, want the user's hook untouched", p.h.file, got)
-		}
-	})
+				if want := p.hookLine("conflict") + noClaim; code != 1 || !strings.Contains(stdout, want) {
+					t.Errorf("code = %d, stdout = %q; want 1 and %q", code, stdout, want)
+				}
+				if strings.TrimSuffix(stdout, p.h.note) != predicted {
+					t.Errorf("stdout = %q, but the dry run said %q", stdout, predicted)
+				}
+				if got := p.hooks(); got != tt.wantHooks {
+					t.Errorf("%s = %s, want %s", p.h.file, got, tt.wantHooks)
+				}
+			})
+		})
+	}
 }
 
 // swapHash returns the manifest with the hash of the tracked hook replaced by

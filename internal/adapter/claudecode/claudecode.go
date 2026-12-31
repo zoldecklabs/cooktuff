@@ -37,7 +37,9 @@ func (Adapter) Outputs(config.Config, string) ([]generate.Output, error) {
 
 // Claims reports whether item is the skills link or the hook entry this
 // adapter generates. Another link at that path, and everything else in the
-// settings file, is the user's.
+// settings file, is the user's: sync never replaces or removes it, whatever
+// the manifest says. The target reaches Claims with forward slashes. A
+// version that links to another target must still claim this one.
 func (Adapter) Claims(item generate.Item) bool {
 	if item.Kind == generate.KindSymlink {
 		return item.Path == claudeSkills && item.Target == skillsTarget
