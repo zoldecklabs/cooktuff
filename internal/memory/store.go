@@ -3,6 +3,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +12,58 @@ import (
 )
 
 const extension = ".md"
+
+// MaxEntrySize is the most bytes an entry file may have. It is far above
+// LongBodyLength, so no entry a person would write comes near it; it only
+// keeps a command from reading a huge file into memory.
+const MaxEntrySize = 256 << 10
+
+var (
+	errNotRegular = errors.New("not a regular file")
+	errTooLarge   = errors.New("larger than 256 KiB")
+)
+
+// readEntryFile returns the content of the entry file at path. A memory
+// folder may come from a repository nobody checked, and git stores links, so
+// the file must be a regular file itself: a link is not followed, and a
+// device or a pipe, which could block or never end, is never opened.
+func readEntryFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // the file is only read
+	// The file may have been replaced since Lstat looked at it.
+	if info, err = f.Stat(); err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxEntrySize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxEntrySize {
+		return nil, errTooLarge
+	}
+	return data, nil
+}
+
+// fits refuses an entry whose file readEntryFile would refuse.
+func fits(e Entry) error {
+	if n := len(Format(e)); n > MaxEntrySize {
+		return invalid("entry is %d KiB; the limit is %d KiB", n>>10, MaxEntrySize>>10)
+	}
+	return nil
+}
 
 // Store reads and writes the entries of one folder.
 type Store struct {
@@ -80,7 +133,7 @@ func (s Store) All() ([]Entry, []Problem, error) {
 }
 
 func (s Store) read(id string) (Entry, error) {
-	data, err := os.ReadFile(s.path(id))
+	data, err := readEntryFile(s.path(id))
 	if err != nil {
 		return Entry{}, err
 	}
@@ -145,6 +198,9 @@ func (s Store) Save(in SaveInput) (Entry, []Problem, error) {
 		Layer:       s.Layer,
 	}
 	if err := e.normalize(); err != nil {
+		return Entry{}, nil, err
+	}
+	if err := fits(e); err != nil {
 		return Entry{}, nil, err
 	}
 	if e.ID = Slug(e.Title); e.ID == "" {
@@ -267,6 +323,9 @@ func (s Store) Remove(id string) (cleared []string, problems []Problem, err erro
 }
 
 func (s Store) write(e Entry) error {
+	if err := fits(e); err != nil {
+		return err
+	}
 	if err := writeAtomic(s.path(e.ID), Format(e)); err != nil {
 		return fmt.Errorf("write entry %s: %w", e.ID, err)
 	}

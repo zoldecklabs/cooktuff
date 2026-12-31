@@ -19,5 +19,6 @@ name: commit
 description: Write a commit message.
 ---
 -- want/sync.txt --
+create .claude/settings.json /hooks/SessionStart/-
 create .claude/skills
-sync: create 1
+sync: create 2

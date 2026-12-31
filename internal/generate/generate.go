@@ -62,11 +62,16 @@ type Adapter interface {
 	// Outputs returns the outputs the harness needs for cfg in the project
 	// at root. It must not write anything.
 	Outputs(cfg config.Config, root string) ([]Output, error)
-	// Claims reports whether item is something this adapter generates, with
-	// any config. Sync asks before it deletes: the manifest is a file in the
-	// repository, so what it says cooktuff wrote is not proof. An adapter
-	// claims as little as it can, and still claims what its older versions
-	// generated, or those outputs are never cleaned up.
+	// Claims reports whether item, which is what is on disk now, is something
+	// this adapter generates, with any config. Sync asks before it updates or
+	// deletes anything: the manifest is a file in the repository, so what it
+	// says cooktuff wrote is not proof. An adapter claims as little as it
+	// can: the path and, where it has one, the content, such as the target of
+	// a link or the value of a part.
+	//
+	// When a version of cooktuff changes what it generates at a path, Claims
+	// must still recognize the older form. Otherwise sync treats the outputs
+	// of the older version as the user's, and never updates or removes them.
 	Claims(item Item) bool
 }
 
@@ -156,11 +161,13 @@ const (
 // reported as conflicts. With dryRun it reports the same actions and writes
 // nothing.
 //
-// Deleting needs more than the manifest's word. Sync deletes what is no longer
-// desired only if it is as cooktuff wrote it, cooktuff created it (what it
-// adopted was there before and is never deleted), and claims says an adapter
-// generates it. Otherwise it leaves it, stops tracking it, and reports a
-// conflict once. A nil claims claims nothing.
+// Changing what is on disk needs more than the manifest's word. Sync
+// overwrites or deletes something only if it is as cooktuff wrote it and
+// claims says an adapter generates what is there now. It deletes only what
+// cooktuff created: what it adopted was there before and is never deleted.
+// Otherwise it leaves it, stops tracking it, and reports a conflict. Creating
+// and adopting change nothing that exists, so they need no claim. A nil
+// claims claims nothing.
 //
 // In a shared JSON file the same holds per part: Sync adds, updates, and
 // removes only the members and elements it wrote, and leaves the rest of the
@@ -239,6 +246,11 @@ func Sync(root string, outputs []Output, claims func(Item) bool, dryRun bool) ([
 			a.Op = OpUnchanged
 		case onDisk.record == recordOf(out):
 			a.Op = OpAdopt
+		case ours && !claimed(claims, Item{Path: p, Kind: onDisk.record.Kind, Target: onDisk.target}):
+			// The manifest says cooktuff wrote what is there, and no adapter
+			// generates it: it is the user's, and it is not overwritten.
+			delete(next.outputs, p)
+			a.Op, a.Reason = OpConflict, reasonNoClaim
 		case ours:
 			a.Op = OpUpdate
 		case tracked:
@@ -369,10 +381,16 @@ func keepReason(adopted bool, claims func(Item) bool, item Item) string {
 	switch {
 	case adopted:
 		return reasonExisted
-	case claims == nil || !claims(item):
+	case !claimed(claims, item):
 		return reasonNoClaim
 	}
 	return ""
+}
+
+// claimed reports whether claims says an adapter generates item. A nil claims
+// claims nothing.
+func claimed(claims func(Item) bool, item Item) bool {
+	return claims != nil && claims(item)
 }
 
 // apply carries out the actions on whole paths and the plans for shared

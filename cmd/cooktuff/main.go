@@ -22,13 +22,24 @@ func main() {
 func run() int {
 	generate.Register(claudecode.Adapter{})
 
+	// A harness runs the hook command at every session start. Whatever is
+	// wrong with the surroundings, it must say nothing and not fail, or the
+	// session shows an error the user cannot act on.
+	isHook := len(os.Args) > 1 && os.Args[1] == "hook"
+
 	workDir, err := os.Getwd()
 	if err != nil {
+		if isHook {
+			return 0
+		}
 		fmt.Fprintf(os.Stderr, "cooktuff: find working folder: %v\n", err)
 		return 1
 	}
 	appDir, err := config.AppDir()
 	if err != nil {
+		if isHook {
+			return 0
+		}
 		fmt.Fprintf(os.Stderr, "cooktuff: %v\n", err)
 		return 1
 	}

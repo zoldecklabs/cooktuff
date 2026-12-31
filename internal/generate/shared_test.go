@@ -1765,7 +1765,7 @@ func TestSyncDeletesOnlyWhatAnAdapterClaims(t *testing.T) {
 		}
 	})
 
-	t.Run("updates need no claim", func(t *testing.T) {
+	t.Run("updates need a claim too", func(t *testing.T) {
 		root := t.TempDir()
 		mustSync(t, root, []generate.Output{file("a.md", "one"), shared(member(`1`, "m"))})
 
@@ -1774,8 +1774,11 @@ func TestSyncDeletesOnlyWhatAnAdapterClaims(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if want := []generate.Action{part("/m", generate.OpUpdate, ""), {Path: "a.md", Op: generate.OpUpdate}}; !reflect.DeepEqual(got, want) {
+		if want := []generate.Action{part("/m", generate.OpConflict, reasonNoClaim), {Path: "a.md", Op: generate.OpConflict, Reason: reasonNoClaim}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("actions = %+v, want %+v", got, want)
+		}
+		if got, want := disk(t, root, "a.md")+" "+disk(t, root, settings), "file:one file:"+pretty(t, `{"m":1}`); got != want {
+			t.Errorf("disk = %q, want %q", got, want)
 		}
 	})
 

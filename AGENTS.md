@@ -1,6 +1,6 @@
 # cooktuff
 
-A single Go binary that sets up a working environment for coding agents (Claude Code and Codex first). Work is tracked in GitHub issues; each epic lists its scope.
+A single Go binary that sets up a working environment for coding agents (Claude Code first, Codex later). Work is tracked in GitHub issues; each epic lists its scope.
 
 ## Commands
 

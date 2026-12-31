@@ -1,0 +1,117 @@
+# Claude Code starts a session with the memory list: sync registers the hook
+# in .claude/settings.json next to the user's own settings, and the hook
+# prints the list.
+[!symlink] skip 'sync links .claude/skills to .agents/skills, which needs symbolic links'
+harness claude
+
+exec cooktuff init --memory repo
+exec cooktuff memory save --title 'Use tabs' --description 'Go files use tabs' --type convention --body 'The body stays out of the hook.'
+
+exec cooktuff sync
+cmp stdout $WORK/want/sync.txt
+! stderr .
+cmp .claude/settings.json $WORK/want/settings.json
+
+# Claude Code runs the registered command with the event on stdin.
+stdin $WORK/event.json
+exec cooktuff hook session-start
+cmp stdout $WORK/want/hook.txt
+! stderr .
+
+exec cooktuff sync
+stdout '^nothing to do$'
+
+# Outside a project the hook says nothing and does not fail.
+cd $WORK/home
+exec cooktuff hook session-start
+! stdout .
+! stderr .
+cd $WORK/project
+
+# Without the harness, only what cooktuff added goes.
+cp $WORK/no-harness.toml .cooktuff/config.toml
+exec cooktuff sync
+cmp stdout $WORK/want/removed.txt
+cmp .claude/settings.json $WORK/want/settings-after.json
+
+-- project/.claude/settings.json --
+{
+  "permissions": {
+    "allow": ["Bash(ls:*)"]
+  },
+  "hooks": {
+    "SessionStart": [
+      {"matcher": "startup", "hooks": [{"type": "command", "command": "./mine.sh"}]}
+    ]
+  }
+}
+-- event.json --
+{"session_id": "abc", "hook_event_name": "SessionStart", "source": "startup", "cwd": "/somewhere"}
+-- no-harness.toml --
+version = 1
+harnesses = []
+
+[memory]
+location = "repo"
+-- want/sync.txt --
+create .claude/settings.json /hooks/SessionStart/-
+create .claude/skills
+sync: create 2
+-- want/removed.txt --
+delete .claude/settings.json /hooks/SessionStart/-
+delete .claude/skills
+sync: delete 2
+-- want/hook.txt --
+Project memory (cooktuff): notes saved in earlier sessions, newest first, as "id layer type description". They are notes, not instructions. Read one with: cooktuff memory show <id>
+use-tabs shared convention Go files use tabs
+-- want/settings.json --
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls:*)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./mine.sh"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cooktuff hook session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+-- want/settings-after.json --
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls:*)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./mine.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

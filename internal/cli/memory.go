@@ -457,6 +457,20 @@ func memorySave(c *memoryCall) int {
 	return exitOK
 }
 
+// listed returns what list shows: the visible entries that pass filter,
+// newest first, and how many more there are beyond listLimit. The
+// session-start hook prints the same entries.
+func (c *memoryCall) listed(filter memory.Filter) (entries []memory.Entry, omitted int, err error) {
+	entries, err = c.visible()
+	if err != nil {
+		return nil, 0, err
+	}
+	entries = filter.Apply(entries)
+	memory.SortNewest(entries)
+	omitted = max(0, len(entries)-listLimit)
+	return entries[:len(entries)-omitted], omitted, nil
+}
+
 func memoryList(c *memoryCall) int {
 	if len(c.flags.args) > 0 {
 		return c.usage("unexpected argument %q", c.flags.args[0])
@@ -468,14 +482,10 @@ func memoryList(c *memoryCall) int {
 	if !c.open() {
 		return exitError
 	}
-	entries, err := c.visible()
+	entries, omitted, err := c.listed(filter)
 	if err != nil {
 		return c.fail("%v", err)
 	}
-	entries = filter.Apply(entries)
-	memory.SortNewest(entries)
-	omitted := max(0, len(entries)-listLimit)
-	entries = entries[:len(entries)-omitted]
 
 	if c.flags.has("json") {
 		out := struct {

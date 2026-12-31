@@ -293,8 +293,9 @@ func (plan sharedPlan) apply(r *os.Root) error {
 // part, the parts to track from now on, and whether root changed.
 //
 // A part is cooktuff's only while its value still has the hash the manifest
-// recorded. Anything else is the user's and is left as it is. A part is
-// removed only under the conditions of keepReason. Parts that are no longer
+// recorded and claims says an adapter generates that value. Anything else is
+// the user's and is left as it is. A part is removed only under the
+// conditions of keepReason. Parts that are no longer
 // desired are removed first, and the desired parts are judged against what
 // that leaves, as Sync does for whole paths.
 //
@@ -485,6 +486,10 @@ func mergeParts(file string, root *node, exists bool, desired []part, tracked []
 		case currentHash == d.Hash:
 			next = append(next, d.adopted())
 			act(ptr, OpAdopt, "")
+		case ours && !claimed(claims, kept.item(file, current)):
+			// As for a whole path: the manifest alone does not make the value
+			// cooktuff's, so it is not overwritten and no longer tracked.
+			act(ptr, OpConflict, reasonNoClaim)
 		case ours:
 			obj.set(name, d.value)
 			changed = true

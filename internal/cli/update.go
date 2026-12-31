@@ -102,7 +102,8 @@ func noticeUpdate(args []string, code int, env Env, stderr io.Writer) {
 		return
 	}
 	switch args[0] {
-	case "update", "version", "--version", "help", "--help", "-h":
+	// hook runs inside a harness at every session start: no network, no notice.
+	case "update", "version", "--version", "help", "--help", "-h", "hook":
 		return
 	}
 	if u.Getenv(noUpdateCheckVar) != "" || !update.Comparable(u.Version) {
