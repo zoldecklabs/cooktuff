@@ -11,6 +11,10 @@ grep '"cooktuff hook session-start"' .claude/settings.json
 -- project/.cooktuff/config.toml --
 version = 1
 harnesses = ["claude-code"]
+
+# Without built-in skills this run has nothing to write, so no manifest.
+[skills]
+builtin = false
 -- project/.agents/skills/commit/SKILL.md --
 ---
 name: commit

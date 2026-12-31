@@ -43,6 +43,7 @@ type Config struct {
 	Version   int
 	Harnesses []string
 	Memory    Memory
+	Skills    Skills
 	Update    Update
 }
 
@@ -50,6 +51,12 @@ type Config struct {
 type Memory struct {
 	// Location is MemoryRepo or MemoryMachine.
 	Location string
+}
+
+// Skills configures the skills that cooktuff ships.
+type Skills struct {
+	// Builtin is false when the user turned the built-in skills off.
+	Builtin bool
 }
 
 // Update configures the check for newer releases.
@@ -72,6 +79,9 @@ type file struct {
 	Memory    struct {
 		Location *string `toml:"location"`
 	} `toml:"memory"`
+	Skills struct {
+		Builtin *bool `toml:"builtin"`
+	} `toml:"skills"`
 	Update struct {
 		Check *bool `toml:"check"`
 	} `toml:"update"`
@@ -79,7 +89,7 @@ type file struct {
 
 // Default returns the configuration used when no file sets a value.
 func Default() Config {
-	return Config{Version: SchemaVersion, Memory: Memory{Location: MemoryMachine}, Update: Update{Check: true}}
+	return Config{Version: SchemaVersion, Memory: Memory{Location: MemoryMachine}, Skills: Skills{Builtin: true}, Update: Update{Check: true}}
 }
 
 // Load reads the global config, then the project config. A value set in the
@@ -131,6 +141,9 @@ func apply(cfg *Config, path string) error {
 			return fmt.Errorf("config %s: memory.location: must be %q or %q, got %q", path, MemoryRepo, MemoryMachine, *loc)
 		}
 		cfg.Memory.Location = *loc
+	}
+	if builtin := f.Skills.Builtin; builtin != nil {
+		cfg.Skills.Builtin = *builtin
 	}
 	if check := f.Update.Check; check != nil {
 		cfg.Update.Check = *check

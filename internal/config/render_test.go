@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,7 +12,7 @@ import (
 
 func TestRender(t *testing.T) {
 	t.Run("writes each field under a comment that names the allowed values", func(t *testing.T) {
-		cfg := config.Config{Version: 1, Harnesses: []string{"claude-code", "codex"}, Memory: config.Memory{Location: "repo"}}
+		cfg := config.Config{Version: 1, Harnesses: []string{"claude-code", "codex"}, Memory: config.Memory{Location: "repo"}, Skills: config.Skills{Builtin: true}}
 
 		got, err := config.Render(cfg)
 
@@ -23,7 +24,11 @@ func TestRender(t *testing.T) {
 			"\n" +
 			"[memory]\n" +
 			"# Where project memory is kept. Allowed: \"repo\" (in this repository), \"machine\" (on this computer only).\n" +
-			"location = \"repo\"\n"
+			"location = \"repo\"\n" +
+			"\n" +
+			"[skills]\n" +
+			"# Whether sync writes the skills that cooktuff ships to .agents/skills. Allowed: true, false.\n" +
+			"builtin = true\n"
 		if err != nil || string(got) != want {
 			t.Errorf("Render() = %q, %v; want %q, nil", got, err, want)
 		}
@@ -33,24 +38,27 @@ func TestRender(t *testing.T) {
 		name      string
 		harnesses []string
 		location  string
+		builtin   bool
 	}{
-		{name: "no harnesses", harnesses: []string{}, location: "machine"},
-		{name: "one harness", harnesses: []string{"codex"}, location: "repo"},
-		{name: "every harness", harnesses: []string{"claude-code", "codex"}, location: "machine"},
+		{name: "no harnesses", harnesses: []string{}, location: "machine", builtin: true},
+		{name: "one harness", harnesses: []string{"codex"}, location: "repo", builtin: true},
+		{name: "every harness", harnesses: []string{"claude-code", "codex"}, location: "machine", builtin: true},
+		{name: "built-in skills off", harnesses: []string{"codex"}, location: "machine", builtin: false},
 	}
 	for _, tt := range roundTrips {
 		t.Run("round trip: "+tt.name, func(t *testing.T) {
-			rendered, err := config.Render(config.Config{Version: 1, Harnesses: tt.harnesses, Memory: config.Memory{Location: tt.location}})
+			rendered, err := config.Render(config.Config{Version: 1, Harnesses: tt.harnesses, Memory: config.Memory{Location: tt.location}, Skills: config.Skills{Builtin: tt.builtin}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			project := writeFile(t, filepath.Join(t.TempDir(), ".cooktuff", "config.toml"), string(rendered))
 			// The global file sets the opposite values: the rendered file must replace them.
-			global := writeFile(t, filepath.Join(t.TempDir(), "config.toml"), "harnesses = [\"claude-code\"]\n[memory]\nlocation = \"repo\"\n")
+			global := writeFile(t, filepath.Join(t.TempDir(), "config.toml"),
+				fmt.Sprintf("harnesses = [\"claude-code\"]\n[memory]\nlocation = \"repo\"\n[skills]\nbuiltin = %t\n", !tt.builtin))
 
 			got, err := config.Load(config.Paths{Global: global, Project: project})
 
-			want := config.Config{Version: 1, Harnesses: tt.harnesses, Memory: config.Memory{Location: tt.location}, Update: config.Update{Check: true}}
+			want := config.Config{Version: 1, Harnesses: tt.harnesses, Memory: config.Memory{Location: tt.location}, Skills: config.Skills{Builtin: tt.builtin}, Update: config.Update{Check: true}}
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("Load() = %+v, %v; want %+v, nil", got, err, want)
 			}

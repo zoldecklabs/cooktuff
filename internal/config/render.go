@@ -31,8 +31,9 @@ func CheckMemoryLocation(location string) error {
 	return nil
 }
 
-// Render returns cfg as a project config file: the version, the harnesses and
-// the memory location, each under a comment that names the allowed values.
+// Render returns cfg as a project config file: the version, the harnesses,
+// the memory location and the built-in skills switch, each under a comment
+// that names the allowed values.
 // It leaves update.check out, so that setting keeps coming from the global
 // config. A value the loader would reject is an error.
 func Render(cfg Config) ([]byte, error) {
@@ -55,6 +56,7 @@ func Render(cfg Config) ([]byte, error) {
 	fmt.Fprintf(&b, "# Harnesses that cooktuff sets up. Allowed: %s.\nharnesses = [%s]\n\n", quoted(supportedHarnesses), quoted(cfg.Harnesses))
 	fmt.Fprintf(&b, "[memory]\n# Where project memory is kept. Allowed: %q (in this repository), %q (on this computer only).\nlocation = %q\n",
 		MemoryRepo, MemoryMachine, cfg.Memory.Location)
+	fmt.Fprintf(&b, "\n[skills]\n# Whether sync writes the skills that cooktuff ships to .agents/skills. Allowed: true, false.\nbuiltin = %t\n", cfg.Skills.Builtin)
 	return b.Bytes(), nil
 }
 

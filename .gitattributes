@@ -3,3 +3,6 @@
 
 # Test scripts compare program output byte for byte, so they keep LF on Windows.
 *.txtar text eol=lf
+
+# Skills that cooktuff writes into projects are the same bytes from every build machine.
+/internal/skills/builtin/** text eol=lf

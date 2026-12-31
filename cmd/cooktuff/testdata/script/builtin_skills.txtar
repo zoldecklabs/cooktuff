@@ -1,0 +1,32 @@
+# cooktuff ships its own skills. Sync writes them for every project, also
+# one that enables no harness, so the script needs no symbolic links.
+exec cooktuff init
+stdout '^init: harnesses: none \(no supported harness is installed\)$'
+! stderr .
+grep '^builtin = true$' .cooktuff/config.toml
+
+exec cooktuff sync
+cmp stdout $WORK/want/first-sync.txt
+! stderr .
+exists .agents/skills/cooktuff-memory/SKILL.md
+grep '^name: cooktuff-memory$' .agents/skills/cooktuff-memory/SKILL.md
+grep '"\.agents/skills/cooktuff-memory/SKILL\.md"' .cooktuff/manifest.json
+
+# The second run finds the skill in place and rewrites nothing.
+cp .cooktuff/manifest.json $WORK/manifest.before
+cp .agents/skills/cooktuff-memory/SKILL.md $WORK/skill.before
+exec cooktuff sync
+cmp stdout $WORK/want/second-sync.txt
+! stderr .
+cmp .cooktuff/manifest.json $WORK/manifest.before
+cmp .agents/skills/cooktuff-memory/SKILL.md $WORK/skill.before
+
+exec cooktuff config
+stdout '^skills\.builtin: true$'
+! stderr .
+
+-- want/first-sync.txt --
+create .agents/skills/cooktuff-memory/SKILL.md
+sync: create 1
+-- want/second-sync.txt --
+nothing to do

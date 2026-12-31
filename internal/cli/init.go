@@ -79,11 +79,11 @@ func runInit(args []string, env Env, stdout, stderr io.Writer) int {
 		note = " (installed)"
 	}
 
-	content, err := config.Render(config.Config{
-		Version:   config.SchemaVersion,
-		Harnesses: harnesses,
-		Memory:    config.Memory{Location: memory},
-	})
+	// The fields that init does not ask about are written with their defaults.
+	cfg := config.Default()
+	cfg.Harnesses = harnesses
+	cfg.Memory.Location = memory
+	content, err := config.Render(cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "cooktuff: init: %v\n", err)
 		return exitError

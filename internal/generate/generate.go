@@ -92,7 +92,20 @@ type Item struct {
 	Value   []byte
 }
 
-var registry = map[string]Adapter{}
+// Advisor is an Adapter that can say what the user may do about a conflict
+// on one of its outputs.
+type Advisor interface {
+	// Advice returns a short hint for a conflict on path, or "" when path
+	// is not an output of this adapter.
+	Advice(path string) string
+}
+
+// registry holds the adapters of harnesses, and always those that take part
+// in every sync. Both are keyed by name.
+var (
+	registry = map[string]Adapter{}
+	always   = map[string]Adapter{}
+)
 
 // Register makes an adapter available under its name and returns a function
 // that removes it. It is not safe for concurrent use.
@@ -107,16 +120,52 @@ func Lookup(name string) (Adapter, bool) {
 	return a, ok
 }
 
+// RegisterAlways makes an adapter take part in every sync, whatever harnesses
+// the config enables, and returns a function that removes it. Its name is not
+// a harness id, so Lookup does not find it. It is not safe for concurrent use.
+func RegisterAlways(a Adapter) (unregister func()) {
+	always[a.Name()] = a
+	return func() { delete(always, a.Name()) }
+}
+
+// Always returns the adapters that take part in every sync, ordered by name.
+func Always() []Adapter {
+	list := make([]Adapter, 0, len(always))
+	for _, name := range slices.Sorted(maps.Keys(always)) {
+		list = append(list, always[name])
+	}
+	return list
+}
+
 // Claimed reports whether any registered adapter claims item. Adapters of
 // harnesses that the config no longer enables are asked too, because their
 // outputs are the ones to clean up.
 func Claimed(item Item) bool {
-	for _, a := range registry {
-		if a.Claims(item) {
-			return true
+	for _, adapters := range []map[string]Adapter{registry, always} {
+		for _, a := range adapters {
+			if a.Claims(item) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// Advice returns what a registered adapter says the user may do about a
+// conflict on path, or "" when none has a hint.
+func Advice(path string) string {
+	for _, adapters := range []map[string]Adapter{registry, always} {
+		for _, a := range adapters {
+			advisor, ok := a.(Advisor)
+			if !ok {
+				continue
+			}
+			if advice := advisor.Advice(path); advice != "" {
+				return advice
+			}
+		}
+	}
+	return ""
 }
 
 // Op is what Sync does, or would do, with one path or one part of a shared

@@ -11,6 +11,7 @@ import (
 	"github.com/zoldecklabs/cooktuff/internal/cli"
 	"github.com/zoldecklabs/cooktuff/internal/config"
 	"github.com/zoldecklabs/cooktuff/internal/generate"
+	"github.com/zoldecklabs/cooktuff/internal/skills"
 	"github.com/zoldecklabs/cooktuff/internal/update"
 	"github.com/zoldecklabs/cooktuff/internal/version"
 )
@@ -21,6 +22,7 @@ func main() {
 
 func run() int {
 	generate.Register(claudecode.Adapter{})
+	generate.RegisterAlways(skills.Adapter{})
 
 	// A harness runs the hook command at every session start. Whatever is
 	// wrong with the surroundings, it must say nothing and not fail, or the
