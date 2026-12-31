@@ -18,6 +18,13 @@ func init() {
 	})
 }
 
+// noter is an adapter with something to tell the user about what a run
+// wrote, for example a step that only they can take in the harness.
+type noter interface {
+	// Notes returns one line per thing to say, given the actions of the run.
+	Notes(actions []generate.Action) []string
+}
+
 func runSync(args []string, env Env, stdout, stderr io.Writer) int {
 	dryRun := false
 	for _, arg := range args {
@@ -46,11 +53,15 @@ func runSync(args []string, env Env, stdout, stderr io.Writer) int {
 
 	var outputs []generate.Output
 	var missing []string
+	var noters []noter
 	for _, name := range cfg.Harnesses {
 		adapter, ok := generate.Lookup(name)
 		if !ok {
 			missing = append(missing, name)
 			continue
+		}
+		if n, ok := adapter.(noter); ok {
+			noters = append(noters, n)
 		}
 		outs, err := adapter.Outputs(cfg, root)
 		if err != nil {
@@ -97,6 +108,13 @@ func runSync(args []string, env Env, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintf(stdout, "sync: %s\n", strings.Join(summary, ", "))
+	if !dryRun {
+		for _, n := range noters {
+			for _, note := range n.Notes(actions) {
+				fmt.Fprintln(stdout, note)
+			}
+		}
+	}
 	if counts[generate.OpConflict] > 0 {
 		return exitError
 	}

@@ -2,24 +2,20 @@
 package claudecode
 
 import (
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
-
+	"github.com/zoldecklabs/cooktuff/internal/adapter/sessionhook"
 	"github.com/zoldecklabs/cooktuff/internal/config"
 	"github.com/zoldecklabs/cooktuff/internal/generate"
 )
 
 const (
-	// sharedSkills is where skills live. Codex reads this folder itself.
-	sharedSkills = ".agents/skills"
 	// claudeSkills is the only project folder Claude Code reads skills from.
 	claudeSkills = ".claude/skills"
 	// skillsTarget leads from the folder that holds claudeSkills to
-	// sharedSkills.
+	// .agents/skills, where skills live. Codex reads that folder itself.
 	skillsTarget = "../.agents/skills"
+	// settings is the project file Claude Code shares with the user. It holds
+	// their permissions and hooks next to the hook cooktuff adds.
+	settings = ".claude/settings.json"
 )
 
 // Adapter is the Claude Code adapter.
@@ -29,25 +25,22 @@ type Adapter struct{}
 func (Adapter) Name() string { return config.HarnessClaudeCode }
 
 // Outputs links Claude Code's skills folder to the shared one, so a skill is
-// written once and every harness sees it. A project without shared skills
-// needs nothing.
-func (Adapter) Outputs(_ config.Config, root string) ([]generate.Output, error) {
-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(sharedSkills)))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("look for %s: %w", sharedSkills, err)
-	}
-	if !info.IsDir() {
-		return nil, nil
-	}
-
-	return []generate.Output{generate.Symlink(claudeSkills, skillsTarget)}, nil
+// written once and every harness sees it, and registers the session-start
+// hook. The link does not wait for the shared folder: the same sync may
+// create it, and a link to a folder that is not there yet does no harm.
+func (Adapter) Outputs(config.Config, string) ([]generate.Output, error) {
+	return []generate.Output{
+		generate.Symlink(claudeSkills, skillsTarget),
+		sessionhook.Output(settings),
+	}, nil
 }
 
-// Claims reports whether item is the skills link this adapter generates.
-// Another link at that path is the user's.
+// Claims reports whether item is the skills link or the hook entry this
+// adapter generates. Another link at that path, and everything else in the
+// settings file, is the user's.
 func (Adapter) Claims(item generate.Item) bool {
-	return item.Kind == generate.KindSymlink && item.Path == claudeSkills && item.Target == skillsTarget
+	if item.Kind == generate.KindSymlink {
+		return item.Path == claudeSkills && item.Target == skillsTarget
+	}
+	return sessionhook.Claims(item, settings)
 }

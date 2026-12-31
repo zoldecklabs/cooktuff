@@ -65,16 +65,24 @@ func TestSyncLinksClaudeSkillsToSharedSkills(t *testing.T) {
 	}
 }
 
-func TestSyncWritesNothingWithoutSharedSkills(t *testing.T) {
+// Another part of the same sync may create the shared folder, so the link
+// does not wait for it.
+func TestSyncLinksSkillsBeforeTheSharedFolderExists(t *testing.T) {
 	root := project(t)
 
 	code, stdout, stderr := sync(t, root)
 
-	if want := "nothing to do\n"; code != 0 || stdout != want || stderr != "" {
-		t.Errorf("code = %d, stdout = %q, stderr = %q; want 0, %q, empty", code, stdout, stderr, want)
+	want := "create .claude/settings.json /hooks/SessionStart/-\ncreate .claude/skills\nsync: create 2\n"
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q; want 0, %q, empty", code, stdout, stderr, want)
 	}
-	if _, err := os.Lstat(filepath.Join(root, ".claude")); !os.IsNotExist(err) {
-		t.Errorf(".claude was created: %v", err)
+	mkdir(t, filepath.Join(root, ".agents", "skills", "demo"))
+	if _, err := os.Stat(filepath.Join(root, ".claude", "skills", "demo")); err != nil {
+		t.Errorf("a skill added later is not reachable through the link: %v", err)
+	}
+	code, stdout, _ = sync(t, root)
+	if want := "nothing to do\n"; code != 0 || stdout != want {
+		t.Errorf("second run: code = %d, stdout = %q; want 0, %q", code, stdout, want)
 	}
 }
 
@@ -116,23 +124,27 @@ func TestClaims(t *testing.T) {
 	}
 }
 
-func TestSyncRemovesTheLinkWhenSharedSkillsAreGone(t *testing.T) {
+func TestSyncRemovesTheLinkWhenClaudeCodeIsDisabled(t *testing.T) {
 	root := project(t)
-	mkdir(t, filepath.Join(root, ".agents", "skills"))
+	mkdir(t, filepath.Join(root, ".agents", "skills", "demo"))
 	if code, _, stderr := sync(t, root); code != 0 {
 		t.Fatalf("first run: code = %d, stderr = %q", code, stderr)
 	}
-	if err := os.Remove(filepath.Join(root, ".agents", "skills")); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".cooktuff", "config.toml"), []byte("harnesses = []\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	code, stdout, stderr := sync(t, root)
 
-	if want := "delete .claude/skills\nsync: delete 1\n"; code != 0 || stdout != want || stderr != "" {
+	want := "delete .claude/settings.json /hooks/SessionStart/-\ndelete .claude/skills\nsync: delete 2\n"
+	if code != 0 || stdout != want || stderr != "" {
 		t.Errorf("code = %d, stdout = %q, stderr = %q; want 0, %q, empty", code, stdout, stderr, want)
 	}
 	if _, err := os.Lstat(filepath.Join(root, ".claude", "skills")); !os.IsNotExist(err) {
 		t.Errorf(".claude/skills still exists (err = %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "demo")); err != nil {
+		t.Errorf("the shared skills were touched: %v", err)
 	}
 }
 
@@ -140,6 +152,11 @@ func TestSyncRemovesTheLinkWhenSharedSkillsAreGone(t *testing.T) {
 // user. The hash of a link is easy to compute, so only the claim protects it.
 func TestSyncKeepsALinkOfTheUserThatTheManifestClaims(t *testing.T) {
 	root := project(t)
+	// Claude Code is not enabled, so sync wants no link and would delete one
+	// that is cooktuff's.
+	if err := os.WriteFile(filepath.Join(root, ".cooktuff", "config.toml"), []byte("harnesses = []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	mkdir(t, filepath.Join(root, "my", "skills"))
 	mkdir(t, filepath.Join(root, ".claude"))
 	if err := os.Symlink(filepath.Join("..", "my", "skills"), filepath.Join(root, ".claude", "skills")); err != nil {

@@ -58,7 +58,8 @@ harnesses = ["claude-code"]
 # Where project memory is kept. Allowed: "repo" (in this repository), "machine" (on this computer only).
 location = "machine"
 -- want/first-sync.txt --
+create .claude/settings.json /hooks/SessionStart/-
 create .claude/skills
-sync: create 1
+sync: create 2
 -- want/second-sync.txt --
 nothing to do

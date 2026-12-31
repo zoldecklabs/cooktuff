@@ -1,10 +1,12 @@
-# .claude/skills is the user's own folder: sync reports it and leaves it alone.
+# .claude/skills is the user's own folder: sync reports it, leaves it alone,
+# and still writes what it can.
 exitcode 1 cooktuff sync
 cmp stdout $WORK/want/sync.txt
 ! stderr .
 cmp .claude/skills/mine/SKILL.md $WORK/want/SKILL.md
 ! linkto .claude/skills ../.agents/skills
-! exists .cooktuff/manifest.json
+! grep '"\.claude/skills"' .cooktuff/manifest.json
+grep '"cooktuff hook session-start"' .claude/settings.json
 
 -- project/.cooktuff/config.toml --
 version = 1
@@ -25,5 +27,6 @@ name: mine
 description: A skill the user wrote by hand.
 ---
 -- want/sync.txt --
+create .claude/settings.json /hooks/SessionStart/-
 conflict .claude/skills: exists and was not created by cooktuff
-sync: conflict 1
+sync: create 1, conflict 1

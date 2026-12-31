@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/zoldecklabs/cooktuff/internal/adapter/claudecode"
+	"github.com/zoldecklabs/cooktuff/internal/adapter/codex"
 	"github.com/zoldecklabs/cooktuff/internal/cli"
 	"github.com/zoldecklabs/cooktuff/internal/config"
 	"github.com/zoldecklabs/cooktuff/internal/generate"
@@ -21,6 +22,7 @@ func main() {
 
 func run() int {
 	generate.Register(claudecode.Adapter{})
+	generate.Register(codex.Adapter{})
 
 	workDir, err := os.Getwd()
 	if err != nil {
