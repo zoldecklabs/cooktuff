@@ -17,7 +17,8 @@ func TestLoadReadsOnlyRegularFilesOfASaneSize(t *testing.T) {
 	const valid = "harnesses = [\"codex\"]\n"
 	dir := t.TempDir()
 	target := writeFile(t, filepath.Join(dir, "real.toml"), valid)
-	link := func(name, to string) string {
+	link := func(t *testing.T, name, to string) string {
+		t.Helper()
 		t.Helper()
 		if runtime.GOOS == "windows" {
 			t.Skip("needs symbolic links and /dev/null")
@@ -37,10 +38,10 @@ func TestLoadReadsOnlyRegularFilesOfASaneSize(t *testing.T) {
 	}{
 		{name: "regular file", path: func(*testing.T) string { return target }},
 		// Dotfile managers link the global config from another folder.
-		{name: "link to a regular file", path: func(*testing.T) string { return link("linked.toml", target) }},
-		{name: "link to a device", path: func(*testing.T) string { return link("device.toml", "/dev/null") }, wantErr: "not a regular file"},
+		{name: "link to a regular file", path: func(t *testing.T) string { return link(t, "linked.toml", target) }},
+		{name: "link to a device", path: func(t *testing.T) string { return link(t, "device.toml", "/dev/null") }, wantErr: "not a regular file"},
 		{name: "folder", path: func(*testing.T) string { return dir }, wantErr: "not a regular file"},
-		{name: "link to a folder", path: func(*testing.T) string { return link("folder.toml", dir) }, wantErr: "not a regular file"},
+		{name: "link to a folder", path: func(t *testing.T) string { return link(t, "folder.toml", dir) }, wantErr: "not a regular file"},
 		{
 			name: "larger than the limit",
 			path: func(t *testing.T) string {
