@@ -19,7 +19,6 @@ func TestLoadReadsOnlyRegularFilesOfASaneSize(t *testing.T) {
 	target := writeFile(t, filepath.Join(dir, "real.toml"), valid)
 	link := func(t *testing.T, name, to string) string {
 		t.Helper()
-		t.Helper()
 		if runtime.GOOS == "windows" {
 			t.Skip("needs symbolic links and /dev/null")
 		}
