@@ -25,9 +25,12 @@ Subcommands:
   show <id>
   update <id> [--title <t>] [--description <d>] [--type <type>] [--tag <tag>]... [--no-tags] [--body <text>]
   remove <id>
+  export [--output <file>]
+  import <file> [--dry-run]
 
 Types: decision, convention, fact, gotcha.
 The body of save and update comes from --body, or from stdin when --body is absent.
+export writes a .tar.gz archive and import reads one; - as the file means stdout or stdin.
 Memory has two layers: shared (in the repository) and personal (on this machine).
 Every subcommand accepts --shared or --personal to pick one layer, and --json.
 `
