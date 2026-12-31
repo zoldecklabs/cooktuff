@@ -14,6 +14,8 @@ import (
 const (
 	// MaxDescriptionLength is the most characters a description may have.
 	MaxDescriptionLength = 150
+	// MaxTags is the most tags an entry may have.
+	MaxTags = 20
 	// MaxIDLength is the most characters an id may have.
 	MaxIDLength = 60
 	// LongBodyLength is the body length, in characters, above which an
@@ -29,6 +31,9 @@ var Types = []string{"decision", "convention", "fact", "gotcha"}
 var (
 	idPattern  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	tagPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	// Windows keeps these names for devices, with any extension, so a
+	// file named after one cannot be made there.
+	devicePattern = regexp.MustCompile(`^(con|prn|aux|nul|com[1-9]|lpt[1-9])$`)
 )
 
 // Entry is one memory entry.
@@ -88,8 +93,12 @@ type NotFoundError struct {
 func (e *NotFoundError) Error() string { return fmt.Sprintf("no entry %q", e.ID) }
 
 func validID(id string) bool {
-	return len(id) <= MaxIDLength && idPattern.MatchString(id)
+	return len(id) <= MaxIDLength && idPattern.MatchString(id) && !deviceName(id)
 }
+
+// deviceName reports whether an id is a device name on Windows. Such an id
+// is refused on every system, so memory can be shared with any teammate.
+func deviceName(id string) bool { return devicePattern.MatchString(id) }
 
 // Slug makes an id from a title: lower-case ASCII letters and digits, with
 // one hyphen wherever anything else was. It returns "" when the title has
@@ -145,14 +154,20 @@ func (e *Entry) normalize() error {
 	}
 
 	var tags []string
+	seen := map[string]bool{}
 	for _, tag := range e.Tags {
 		tag = strings.ToLower(strings.TrimSpace(tag))
 		if !tagPattern.MatchString(tag) {
 			return invalid("tag %q: a tag is one lower-case word of letters, digits, - and _", tag)
 		}
-		if !slices.Contains(tags, tag) {
-			tags = append(tags, tag)
+		if seen[tag] {
+			continue
 		}
+		if len(tags) == MaxTags {
+			return invalid("an entry has at most %d tags", MaxTags)
+		}
+		seen[tag] = true
+		tags = append(tags, tag)
 	}
 	e.Tags = tags
 

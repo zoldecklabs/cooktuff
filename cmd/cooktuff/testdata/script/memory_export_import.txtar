@@ -1,0 +1,86 @@
+# Memory exported from one project appears in another after import.
+exec cooktuff memory save --shared --title 'Use tabs' --description 'Indent Go with tabs' --type convention --body 'Tabs, not spaces.'
+exec cooktuff memory save --personal --title 'My editor' --description 'Editor settings live in the home folder' --type fact
+
+exec cooktuff memory export --output $WORK/memory.tar.gz
+stdout '^exported 2 entries to .*memory\.tar\.gz$'
+stdout '^shared 1, personal 1$'
+! stderr .
+
+# An existing file is never overwritten.
+cp $WORK/memory.tar.gz $WORK/before.tar.gz
+exitcode 1 cooktuff memory export --output $WORK/memory.tar.gz
+stderr '^cooktuff: memory export: .*memory\.tar\.gz already exists; export never overwrites a file$'
+! stdout .
+cmp $WORK/memory.tar.gz $WORK/before.tar.gz
+
+# A dry run in the other project reports and writes nothing.
+cd $WORK/other
+exec cooktuff memory import --dry-run $WORK/memory.tar.gz
+cmp stdout $WORK/want/dry-run.txt
+! stderr .
+! exists .cooktuff/memory
+
+exec cooktuff memory import $WORK/memory.tar.gz
+cmp stdout $WORK/want/import.txt
+! stderr .
+cmp .cooktuff/memory/use-tabs.md $WORK/project/.cooktuff/memory/use-tabs.md
+exec cooktuff memory show my-editor
+stdout '^layer: personal$'
+stdout '^description: Editor settings live in the home folder$'
+
+# A second import finds every entry in place.
+exec cooktuff memory import $WORK/memory.tar.gz
+cmp stdout $WORK/want/again.txt
+! stderr .
+
+# An entry that changed here is reported and kept.
+exec cooktuff memory update use-tabs --description 'Indent everything with tabs'
+exitcode 1 cooktuff memory import $WORK/memory.tar.gz
+cmp stdout $WORK/want/clash.txt
+stderr '^cooktuff: memory import: 1 entry not imported \(clash 1, invalid 0\)$'
+grep '^description: Indent everything with tabs$' .cooktuff/memory/use-tabs.md
+
+# The archive also travels through stdout and stdin, here one layer of it.
+cd $WORK/project
+exec cooktuff memory export --shared --output -
+stderr '^exported 1 entry to standard output$'
+cp stdout $WORK/piped.tar.gz
+cd $WORK/third
+stdin $WORK/piped.tar.gz
+exec cooktuff memory import - --personal --json
+validjson stdout
+stdout '"id":"use-tabs","layer":"personal","status":"add"'
+! exists .cooktuff/memory
+
+# A file that is not an archive changes nothing.
+exitcode 1 cooktuff memory import $WORK/want/import.txt
+stderr '^cooktuff: memory import: archive is not a gzip file: '
+! stdout .
+
+-- project/.cooktuff/config.toml --
+version = 1
+harnesses = ["claude-code"]
+
+[memory]
+location = "repo"
+-- other/.cooktuff/config.toml --
+version = 1
+harnesses = ["claude-code"]
+-- third/.cooktuff/config.toml --
+version = 1
+harnesses = ["claude-code"]
+-- want/dry-run.txt --
+add shared/use-tabs
+add personal/my-editor
+add 2, same 0, clash 0, invalid 0
+dry run: nothing written
+-- want/import.txt --
+add shared/use-tabs
+add personal/my-editor
+add 2, same 0, clash 0, invalid 0
+-- want/again.txt --
+add 0, same 2, clash 0, invalid 0
+-- want/clash.txt --
+clash shared/use-tabs: an entry with this id and other content exists
+add 0, same 1, clash 1, invalid 0

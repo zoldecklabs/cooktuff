@@ -206,6 +206,9 @@ func (s Store) Save(in SaveInput) (Entry, []Problem, error) {
 	if e.ID = Slug(e.Title); e.ID == "" {
 		return Entry{}, nil, invalid("title %q has no ASCII letters or digits to make an id from", e.Title)
 	}
+	if deviceName(e.ID) {
+		return Entry{}, nil, invalid("title %q gives the id %q, which is a device name on Windows; choose another title", e.Title, e.ID)
+	}
 	if in.Supersedes != "" && !validID(in.Supersedes) {
 		return Entry{}, nil, invalid("--supersedes: %q is not an entry id", in.Supersedes)
 	}
