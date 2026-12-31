@@ -35,9 +35,12 @@ func run() int {
 	// Only detect needs the home folder, and it reports when there is none.
 	homeDir, _ := os.UserHomeDir()
 	env := cli.Env{
-		WorkDir: workDir,
-		AppDir:  appDir,
-		HomeDir: homeDir,
+		WorkDir:         workDir,
+		AppDir:          appDir,
+		HomeDir:         homeDir,
+		Stdin:           os.Stdin,
+		StdinIsTerminal: isTerminal(os.Stdin),
+		Now:             time.Now,
 		Update: &cli.Update{
 			Version:          version.Version,
 			Client:           http.DefaultClient,
