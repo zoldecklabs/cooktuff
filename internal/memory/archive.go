@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -131,7 +132,10 @@ func WriteArchive(w io.Writer, info ArchiveInfo, entries []ArchiveEntry) (Archiv
 	if err != nil {
 		return info, fmt.Errorf("write archive: %w", err)
 	}
-	zw := gzip.NewWriter(w)
+	// The archive is built whole, so that one too large to read back is
+	// refused before any of it is written.
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(zw)
 	member := func(name string, data []byte) error {
 		header := &tar.Header{Typeflag: tar.TypeReg, Name: name, Size: int64(len(data)), Mode: 0o644, ModTime: date, Format: tar.FormatUSTAR}
@@ -156,32 +160,23 @@ func WriteArchive(w io.Writer, info ArchiveInfo, entries []ArchiveEntry) (Archiv
 	if err != nil {
 		return info, fmt.Errorf("write archive: %w", err)
 	}
+	if archive.Len() > MaxArchiveBytes {
+		return info, fmt.Errorf("write archive: the archive takes more than %s, the most that import reads", mebibytes(MaxArchiveBytes))
+	}
+	if _, err := w.Write(archive.Bytes()); err != nil {
+		return info, fmt.Errorf("write archive: %w", err)
+	}
 	return info, nil
 }
 
 var errArchiveTotal = fmt.Errorf("archive unpacks to more than %s", mebibytes(MaxArchiveTotalBytes))
 
-// cappedReader fails once more than left bytes were read through it. It
-// stops an archive that is small on disk and huge unpacked.
-type cappedReader struct {
-	r    io.Reader
-	left int
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	if c.left -= n; c.left < 0 {
-		return n, errArchiveTotal
-	}
-	return n, err
-}
-
-// ReadArchive reads an archive and checks all of it: the limits, the kind
-// and the name of every member, and the format version. An archive is not
-// trusted: a member name is never used as a path, only split into the layer
-// and the id it must consist of. Any failed check is an error, and no
-// entries are returned. The entries come back in archive order, their
-// content not yet parsed.
+// ReadArchive reads an archive and checks all of it: the limits, the gzip
+// checksum, the kind and the name of every member, the tar end marker, and
+// the format version. An archive is not trusted: a member name is never
+// used as a path, only split into the layer and the id it must consist of.
+// Any failed check is an error, and no entries are returned. The entries
+// come back in archive order, their content not yet parsed.
 func ReadArchive(r io.Reader) (ArchiveInfo, []ArchiveEntry, error) {
 	data, err := io.ReadAll(io.LimitReader(r, MaxArchiveBytes+1))
 	if err != nil {
@@ -190,15 +185,21 @@ func ReadArchive(r io.Reader) (ArchiveInfo, []ArchiveEntry, error) {
 	if len(data) > MaxArchiveBytes {
 		return ArchiveInfo{}, nil, fmt.Errorf("archive is larger than %s", mebibytes(MaxArchiveBytes))
 	}
-	zr, err := gzip.NewReader(bytes.NewReader(data))
+	stream, err := gunzip(data)
 	if err != nil {
-		return ArchiveInfo{}, nil, fmt.Errorf("archive is not a gzip file: %w", err)
+		return ArchiveInfo{}, nil, err
 	}
-	tr := tar.NewReader(&cappedReader{r: zr, left: MaxArchiveTotalBytes})
+	source := bytes.NewReader(stream)
+	tr := tar.NewReader(source)
 
 	var entries []ArchiveEntry
 	var meta []byte
 	seen := map[string]bool{}
+	// end is where the last member stops in the stream, and total is the
+	// content read so far. The stream is limited already; counting the
+	// content too keeps the limit when a member reads as more bytes than
+	// it takes in the stream.
+	end, total := 0, 0
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -207,10 +208,7 @@ func ReadArchive(r io.Reader) (ArchiveInfo, []ArchiveEntry, error) {
 		// The tar package may refuse an unsafe name itself; the checks
 		// below refuse it with a message that names the member.
 		if err != nil && (header == nil || !errors.Is(err, tar.ErrInsecurePath)) {
-			if errors.Is(err, errArchiveTotal) {
-				return ArchiveInfo{}, nil, errArchiveTotal
-			}
-			return ArchiveInfo{}, nil, fmt.Errorf("read archive: %w", err)
+			return ArchiveInfo{}, nil, fmt.Errorf("archive is damaged: %w", err)
 		}
 		if len(seen) == MaxArchiveMembers {
 			return ArchiveInfo{}, nil, fmt.Errorf("archive has more than %d members", MaxArchiveMembers)
@@ -223,21 +221,40 @@ func ReadArchive(r io.Reader) (ArchiveInfo, []ArchiveEntry, error) {
 			return ArchiveInfo{}, nil, fmt.Errorf("archive member %q appears twice", header.Name)
 		}
 		seen[header.Name] = true
+		tooLarge := fmt.Errorf("archive member %q is larger than %s", header.Name, mebibytes(MaxArchiveEntryBytes))
 		if header.Size > MaxArchiveEntryBytes {
-			return ArchiveInfo{}, nil, fmt.Errorf("archive member %q is larger than %s", header.Name, mebibytes(MaxArchiveEntryBytes))
+			return ArchiveInfo{}, nil, tooLarge
 		}
-		content, err := io.ReadAll(io.LimitReader(tr, MaxArchiveEntryBytes))
-		if errors.Is(err, errArchiveTotal) {
+		// The tar reader does not read ahead: the content starts here.
+		start := len(stream) - source.Len()
+		content, err := io.ReadAll(io.LimitReader(tr, MaxArchiveEntryBytes+1))
+		if err != nil {
+			return ArchiveInfo{}, nil, fmt.Errorf("archive is damaged: %w", err)
+		}
+		if len(content) > MaxArchiveEntryBytes {
+			return ArchiveInfo{}, nil, tooLarge
+		}
+		if total += len(content); total > MaxArchiveTotalBytes {
 			return ArchiveInfo{}, nil, errArchiveTotal
 		}
-		if err != nil {
-			return ArchiveInfo{}, nil, fmt.Errorf("read archive: %w", err)
-		}
+		// Content is padded to whole blocks of 512 bytes.
+		end = start + (len(content)+511)/512*512
 		if id == "" {
 			meta = content
 			continue
 		}
 		entries = append(entries, ArchiveEntry{Layer: layer, ID: id, Data: content})
+	}
+
+	// The tar reader also stops, without an error, where the stream stops
+	// between two members, and it reads nothing after the end marker.
+	// Only zeros may follow the last member: two blocks or more.
+	rest := stream[min(end, len(stream)):]
+	if len(bytes.TrimLeft(rest, "\x00")) > 0 {
+		return ArchiveInfo{}, nil, errors.New("archive has data after the tar end marker")
+	}
+	if len(rest) < 1024 {
+		return ArchiveInfo{}, nil, errors.New("archive is cut short: the tar end marker is missing")
 	}
 
 	if !seen[archiveInfoName] {
@@ -251,6 +268,31 @@ func ReadArchive(r io.Reader) (ArchiveInfo, []ArchiveEntry, error) {
 		return ArchiveInfo{}, nil, fmt.Errorf("archive format version %d is not supported; this cooktuff reads version %d", info.FormatVersion, ArchiveVersion)
 	}
 	return info, entries, nil
+}
+
+// gunzip unpacks the one gzip member that data must be, up to the unpacked
+// limit. It reads to the end of the member, so the checksum and the length
+// in the gzip trailer are verified.
+func gunzip(data []byte) ([]byte, error) {
+	// A bytes.Reader gives single bytes, so the gzip reader takes nothing
+	// past the end of the member, and what is left can be counted.
+	source := bytes.NewReader(data)
+	zr, err := gzip.NewReader(source)
+	if err != nil {
+		return nil, fmt.Errorf("archive is not a gzip file: %w", err)
+	}
+	zr.Multistream(false)
+	stream, err := io.ReadAll(io.LimitReader(zr, MaxArchiveTotalBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("archive is damaged: %w", err)
+	}
+	if len(stream) > MaxArchiveTotalBytes {
+		return nil, errArchiveTotal
+	}
+	if source.Len() > 0 {
+		return nil, errors.New("archive has data after its end")
+	}
+	return stream, nil
 }
 
 // archiveMember checks the kind and the name of one member. It returns the
@@ -268,11 +310,21 @@ func archiveMember(header *tar.Header) (layer, id string, err error) {
 			kind = "a device"
 		case tar.TypeDir:
 			kind = "a folder"
+		case tar.TypeGNUSparse:
+			kind = "a sparse file"
 		}
 		if kind == "not a regular file" {
 			return "", "", fmt.Errorf("archive member %q is %s", name, kind)
 		}
 		return "", "", fmt.Errorf("archive member %q is %s; only regular files are allowed", name, kind)
+	}
+	// A sparse file reads as more bytes than it takes in the archive. The
+	// newer sparse formats keep the type of a regular file and say so in
+	// extended header records.
+	for key := range header.PAXRecords {
+		if strings.HasPrefix(key, "GNU.sparse.") {
+			return "", "", fmt.Errorf("archive member %q is a sparse file; only regular files are allowed", name)
+		}
 	}
 	switch {
 	case strings.Contains(name, `\`):
@@ -291,6 +343,9 @@ func archiveMember(header *tar.Header) (layer, id string, err error) {
 	// What follows the layer must be the whole file name: an id has no
 	// slash and no dot, so no folder and no hidden file passes.
 	id, ok := strings.CutSuffix(file, extension)
+	if ok && deviceName(id) {
+		return "", "", fmt.Errorf("archive member %q is named after a device on Windows", name)
+	}
 	if !ok || !validID(id) {
 		return "", "", fmt.Errorf("archive member %q is not named <id>%s", name, extension)
 	}
@@ -327,30 +382,94 @@ func (s Store) Check(id string, data []byte) (Entry, ImportStatus, error) {
 		return Entry{}, ImportInvalid, err
 	}
 	e.ID, e.Layer = id, s.Layer
+	e.Body = canonicalBody(e.Body)
 	if !s.taken(id) {
 		return e, ImportAdd, nil
 	}
 	// A file that is there but is not a readable entry still takes the id.
-	if existing, err := s.read(id); err != nil || !bytes.Equal(Format(existing), Format(e)) {
+	existing, err := s.read(id)
+	if err != nil {
+		return e, ImportClash, nil
+	}
+	existing.Body = canonicalBody(existing.Body)
+	if !bytes.Equal(Format(existing), Format(e)) {
 		return e, ImportClash, nil
 	}
 	return e, ImportSame, nil
 }
 
+// canonicalBody returns the body that a file written with it reads back
+// as. One pass is not enough: "\r\r\n" becomes "\r\n", which the next
+// read turns into "\n", and a "\r" at the end meets the line end that the
+// writer adds. Check and Add both use this form, so an entry that was
+// imported is the same when it is imported again.
+func canonicalBody(body string) string {
+	for {
+		next := strings.Trim(strings.ReplaceAll(body+"\n", "\r\n", "\n"), "\n")
+		if next == body {
+			return body
+		}
+		body = next
+	}
+}
+
 // Add writes an entry that came from elsewhere, with its id and dates as
 // they are. It never replaces a file: a taken id gives an *ExistsError.
-func (s Store) Add(e Entry) error {
+func (s Store) Add(e Entry) error { return s.add(e, nil) }
+
+// add is Add. A test passes afterCheck to act between the check of the id
+// and the write.
+func (s Store) add(e Entry, afterCheck func()) error {
 	if !validID(e.ID) {
 		return invalid("%q is not an entry id", e.ID)
 	}
 	if err := e.normalize(); err != nil {
 		return err
 	}
-	e.Body = normalizeBody(e.Body)
+	e.Body = canonicalBody(e.Body)
 	if s.taken(e.ID) {
 		return &ExistsError{ID: e.ID, Layer: s.Layer}
 	}
-	return s.write(e)
+	if afterCheck != nil {
+		afterCheck()
+	}
+	// The id can be taken since the check above: the write itself refuses
+	// a name that exists.
+	err := writeExclusive(s.path(e.ID), Format(e))
+	if errors.Is(err, fs.ErrExist) {
+		return &ExistsError{ID: e.ID, Layer: s.Layer}
+	}
+	if err != nil {
+		return fmt.Errorf("write entry %s: %w", e.ID, err)
+	}
+	return nil
+}
+
+// writeExclusive writes a file that must not exist. The content goes to a
+// temporary file first, as in writeAtomic. A hard link then gives it its
+// name, and unlike a rename, a link fails when the name is taken, also by
+// a symbolic link.
+func writeExclusive(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), 0o644)
+	}
+	if err == nil {
+		err = os.Link(tmp.Name(), path)
+	}
+	return err
 }
 
 // taken reports whether anything has the file name of the id: an entry, a

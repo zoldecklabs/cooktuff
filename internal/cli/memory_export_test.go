@@ -4,16 +4,19 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zoldecklabs/cooktuff/internal/memory"
 	"github.com/zoldecklabs/cooktuff/internal/version"
@@ -50,12 +53,13 @@ func infoItem(formatVersion int) tarItem {
 // export applies.
 func archiveOf(t *testing.T, items ...tarItem) string {
 	t.Helper()
+	return gzipText(t, tarText(t, items...))
+}
+
+func tarText(t *testing.T, items ...tarItem) string {
+	t.Helper()
 	var buf bytes.Buffer
-	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tw := tar.NewWriter(zw)
+	tw := tar.NewWriter(&buf)
 	for _, item := range items {
 		header := &tar.Header{Name: item.name, Typeflag: item.kind, Linkname: item.link, Mode: 0o644}
 		if item.kind == 0 {
@@ -74,10 +78,70 @@ func archiveOf(t *testing.T, items ...tarItem) string {
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return buf.String()
+}
+
+func gzipText(t *testing.T, data string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(zw, data); err != nil {
+		t.Fatal(err)
+	}
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return buf.String()
+}
+
+// flipped returns data with one byte changed, fromEnd bytes before its end.
+func flipped(data string, fromEnd int) string {
+	changed := []byte(data)
+	changed[len(changed)-fromEnd] ^= 0xff
+	return string(changed)
+}
+
+// sparseTar builds a tar whose n entries are sparse files in the PAX
+// format: each takes one empty block in the tar and reads as 1 MiB of
+// zeros. The tar package does not write such members.
+func sparseTar(n int) string {
+	var out strings.Builder
+	block := func(name string, kind byte, data string) {
+		header := make([]byte, 512)
+		copy(header, name)
+		copy(header[100:], "0000644\x00")
+		copy(header[108:], "0000000\x00")
+		copy(header[116:], "0000000\x00")
+		copy(header[124:], fmt.Sprintf("%011o\x00", len(data)))
+		copy(header[136:], "00000000000\x00")
+		copy(header[148:], "        ")
+		header[156] = kind
+		copy(header[257:], "ustar\x0000")
+		sum := 0
+		for _, c := range header {
+			sum += int(c)
+		}
+		copy(header[148:], fmt.Sprintf("%06o\x00 ", sum))
+		out.Write(header)
+		out.WriteString(data)
+		out.Write(make([]byte, (512-len(data)%512)%512))
+	}
+	record := func(key, value string) string {
+		length := len(key) + len(value) + 3
+		length += len(fmt.Sprint(length + len(fmt.Sprint(length))))
+		return fmt.Sprintf("%d %s=%s\n", length, key, value)
+	}
+	block("export.json", '0', `{"format_version":1}`)
+	for i := range n {
+		size := fmt.Sprint(memory.MaxArchiveEntryBytes)
+		block("pax", 'x', record("GNU.sparse.numblocks", "1")+record("GNU.sparse.map", size+",0")+record("GNU.sparse.size", size))
+		block(fmt.Sprintf("shared/e%d.md", i), '0', "")
+	}
+	out.Write(make([]byte, 1024))
+	return out.String()
 }
 
 // members returns the names and contents of an archive, in order.
@@ -595,7 +659,16 @@ func TestMemoryImportRefusesHostileArchives(t *testing.T) {
 		{"no export.json", archiveOf(t, good), `archive has no export.json`},
 		{"archive too large", strings.Repeat("\x00", memory.MaxArchiveBytes+1), `archive is larger than 16 MiB`},
 		{"not gzip", "---\ntitle: Good\n---\n", `archive is not a gzip file`},
-		{"cut short", with()[:60], `read archive: `},
+		{"cut short", with()[:60], `archive is damaged: unexpected EOF`},
+		{"no gzip trailer", with()[:len(with())-8], `archive is damaged: unexpected EOF`},
+		{"bad checksum", flipped(with(), 6), `archive is damaged: gzip: invalid checksum`},
+		{"trailing data", with() + "GARBAGE", `archive has data after its end`},
+		{"second gzip member", with() + with(), `archive has data after its end`},
+		{"no tar end marker", gzipText(t, tarText(t, infoItem(1), good)[:4*512]), `archive is cut short: the tar end marker is missing`},
+		{"data after the tar end marker", gzipText(t, tarText(t, infoItem(1), good)+tarText(t, tarItem{name: "../evil.md", body: entryText("Evil")})), `archive has data after the tar end marker`},
+		{"sparse entries", gzipText(t, sparseTar(memory.MaxArchiveMembers-1)), `archive member "shared/e0.md" is a sparse file; only regular files are allowed`},
+		{"device name on Windows", with(tarItem{name: "shared/nul.md", body: entryText("Evil")}), `archive member "shared/nul.md" is named after a device on Windows`},
+		{"device name with a number", with(tarItem{name: "personal/com1.md", body: entryText("Evil")}), `archive member "personal/com1.md" is named after a device on Windows`},
 		{"empty", "", `archive is not a gzip file`},
 	}
 	for _, tt := range tests {
@@ -678,5 +751,145 @@ func TestMemoryImportOfAHandEditedEntry(t *testing.T) {
 	}
 	if got, want := m.withStdin(archive).ok("import", "-"), "add 0, same 1, clash 0, invalid 0\n"; got != want {
 		t.Errorf("second import stdout = %q, want %q", got, want)
+	}
+}
+
+func TestMemoryImportTwiceReportsSame(t *testing.T) {
+	head := "---\ntitle: T\ndescription: D\ntype: fact\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n"
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"two blank lines after the frontmatter", "\n\nbody\n"},
+		{"cr cr lf", "\nx\r\r\ny\n"},
+		{"cr cr cr lf", "\nx\r\r\r\ny\n"},
+		{"cr at the end", "\nx\r"},
+		{"blank lines at the end", "\nbody\n\n\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newMemoryTest(t, "repo")
+			archive := archiveOf(t, infoItem(1), tarItem{name: "shared/a.md", body: head + tt.body}, tarItem{name: "personal/a.md", body: head + tt.body})
+
+			if got, want := m.withStdin(archive).ok("import", "-"), "add shared/a\nadd personal/a\nadd 2, same 0, clash 0, invalid 0\n"; got != want {
+				t.Fatalf("first import stdout = %q, want %q", got, want)
+			}
+			stored := tree(t, m.dir())
+			if got, want := m.withStdin(archive).ok("import", "-"), "add 0, same 2, clash 0, invalid 0\n"; got != want {
+				t.Errorf("second import stdout = %q, want %q", got, want)
+			}
+			if got := tree(t, m.dir()); !reflect.DeepEqual(got, stored) {
+				t.Errorf("second import changed the entry: %q, want %q", got, stored)
+			}
+			// What export writes from here imports as the same, too.
+			code, exported, _ := m.run("export", "--output", "-")
+			if got, want := m.withStdin(exported).ok("import", "-"), "add 0, same 2, clash 0, invalid 0\n"; code != 0 || got != want {
+				t.Errorf("import of the export: code = %d, stdout = %q, want %q", code, got, want)
+			}
+		})
+	}
+}
+
+func TestMemoryExportRefusesAnArchiveThatImportCannotRead(t *testing.T) {
+	m := newMemoryTest(t, "repo")
+	// 30 entries that gzip cannot make much smaller: 23 MiB of entries,
+	// which is allowed, in an archive over the 16 MiB that import reads.
+	random := rand.NewChaCha8([32]byte{43})
+	for i := range 30 {
+		data := make([]byte, 585000)
+		_, _ = random.Read(data)
+		title := fmt.Sprintf("Entry %d", i)
+		writeFile(t, filepath.Join(m.dir(), fmt.Sprintf("entry-%d.md", i)), strings.Replace(entryText(title), "Body of "+title+".", base64.StdEncoding.EncodeToString(data), 1))
+	}
+	before := tree(t, m.env.WorkDir)
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"default file", []string{"export"}},
+		{"named file", []string{"export", "--output", "out.tar.gz"}},
+		{"stdout", []string{"export", "--output", "-"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := m.run(tt.args...)
+			want := "cooktuff: memory export: write archive: the archive takes more than 16 MiB, the most that import reads\n"
+			if code != 1 || stdout != "" || stderr != want {
+				t.Errorf("code = %d, %d bytes on stdout, stderr = %q; want 1, none, %q", code, len(stdout), stderr, want)
+			}
+			if after := tree(t, m.env.WorkDir); !reflect.DeepEqual(slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before))) {
+				t.Errorf("files after the refusal = %v, want %v", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
+			}
+		})
+	}
+
+	// One layer at a time fits, and import reads it.
+	writeFile(t, filepath.Join(m.dir(), "entry-29.md"), entryText("Entry 29"))
+	for i := 20; i < 29; i++ {
+		writeFile(t, filepath.Join(m.dir(), fmt.Sprintf("entry-%d.md", i)), entryText(fmt.Sprintf("Entry %d", i)))
+	}
+	m.ok("export", "--output", "fits.tar.gz")
+	to := newMemoryTest(t, "repo")
+	if got := to.ok("import", filepath.Join(m.env.WorkDir, "fits.tar.gz")); !strings.HasSuffix(got, "add 30, same 0, clash 0, invalid 0\n") {
+		t.Errorf("import of the archive that fits: %q", got[max(0, len(got)-80):])
+	}
+}
+
+func TestMemoryTagLimitAndDeviceNames(t *testing.T) {
+	var tags, manyTags []string
+	for i := range memory.MaxTags + 1 {
+		tags = append(tags, "--tag", fmt.Sprintf("t%d", i))
+		manyTags = append(manyTags, fmt.Sprintf("t%d", i))
+	}
+	tests := []struct {
+		name       string
+		args       []string
+		stdin      string
+		wantStderr string
+	}{
+		{"save with too many tags", append([]string{"save", "--title", "Second", "--description", "Something else entirely", "--type", "gotcha"}, tags...), "", "cooktuff: memory save: an entry has at most 20 tags\n"},
+		{"update with too many tags", append([]string{"update", "first"}, tags...), "", "cooktuff: memory update: an entry has at most 20 tags\n"},
+		{"save with a device name", []string{"save", "--title", "NUL", "--description", "Where output goes to vanish", "--type", "fact"}, "", "cooktuff: memory save: title \"NUL\" gives the id \"nul\", which is a device name on Windows; choose another title\n"},
+		{"save with a numbered device name", []string{"save", "--title", "COM1", "--description", "The serial port of old", "--type", "fact"}, "", "cooktuff: memory save: title \"COM1\" gives the id \"com1\", which is a device name on Windows; choose another title\n"},
+		{"show a device name", []string{"show", "aux"}, "", "cooktuff: memory show: no entry \"aux\"\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newMemoryTest(t, "repo")
+			m.ok("save", "--title", "First", "--description", "About the first", "--type", "fact", "--tag", "one")
+			before := tree(t, m.env.WorkDir)
+
+			code, stdout, stderr := m.run(tt.args...)
+			if code == 0 || stdout != "" || stderr != tt.wantStderr {
+				t.Errorf("code = %d, stdout = %q, stderr = %q; want a failure with %q", code, stdout, stderr, tt.wantStderr)
+			}
+			if after := tree(t, m.env.WorkDir); !reflect.DeepEqual(after, before) {
+				t.Errorf("project changed: %v, want %v", after, before)
+			}
+		})
+	}
+
+	// An archive entry with too many tags is invalid, however many.
+	for _, n := range []int{memory.MaxTags + 1, 130000} {
+		t.Run(fmt.Sprintf("import %d tags", n), func(t *testing.T) {
+			for len(manyTags) < n {
+				manyTags = append(manyTags, fmt.Sprintf("t%d", len(manyTags)))
+			}
+			body := strings.Replace(entryText("Tagged"), "type: fact", "type: fact\ntags: ["+strings.Join(manyTags[:n], ",")+"]", 1)
+			items := []tarItem{infoItem(1)}
+			for i := range 8 {
+				items = append(items, tarItem{name: fmt.Sprintf("shared/tagged-%d.md", i), body: body})
+			}
+			m := newMemoryTest(t, "repo")
+			start := time.Now()
+			code, stdout, stderr := m.withStdin(archiveOf(t, items...)).run("import", "-", "--dry-run")
+			if code != 1 || !strings.HasPrefix(stdout, "invalid shared/tagged-0: an entry has at most 20 tags\n") || !strings.Contains(stdout, "add 0, same 0, clash 0, invalid 8\n") || stderr == "" {
+				t.Errorf("code = %d, stdout = %.200q, stderr = %q", code, stdout, stderr)
+			}
+			if spent := time.Since(start); spent > 10*time.Second {
+				t.Errorf("took %v", spent)
+			}
+		})
 	}
 }
