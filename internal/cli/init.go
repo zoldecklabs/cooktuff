@@ -13,6 +13,10 @@ import (
 	"github.com/zoldecklabs/cooktuff/internal/detect"
 )
 
+// enabledByDefault lists the harnesses init turns on when they are installed.
+// Codex is accepted in the config, but cooktuff does not set it up yet.
+var enabledByDefault = []string{config.HarnessClaudeCode}
+
 func init() {
 	register(command{
 		name:    "init",
@@ -69,7 +73,9 @@ func runInit(args []string, env Env, stdout, stderr io.Writer) int {
 		if lookPath == nil {
 			lookPath = exec.LookPath
 		}
-		harnesses = detect.Installed(lookPath)
+		harnesses = slices.DeleteFunc(detect.Installed(lookPath), func(name string) bool {
+			return !slices.Contains(enabledByDefault, name)
+		})
 		note = " (installed)"
 	}
 

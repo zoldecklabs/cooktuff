@@ -4,7 +4,7 @@ A single binary that sets up a working environment for coding agents.
 
 > Early development. Nothing is released yet.
 
-cooktuff follows shared standards first (`AGENTS.md`, skills) and adds harness-specific configuration only where a harness needs it. Claude Code and Codex are supported first.
+cooktuff follows shared standards first (`AGENTS.md`, skills) and adds harness-specific configuration only where a harness needs it. Claude Code is supported first; Codex is planned.
 
 ## Install
 

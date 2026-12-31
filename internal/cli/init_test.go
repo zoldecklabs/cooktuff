@@ -50,18 +50,18 @@ func TestInitCommand(t *testing.T) {
 		wantReport    string // the lines after "init: created <file>"
 	}{
 		{
-			name:          "no flags enables the installed harnesses in a fixed order",
+			name:          "no flags enables Claude Code when it is installed, and not Codex",
 			installed:     []string{"codex", "claude"},
-			wantHarnesses: []string{"claude-code", "codex"},
+			wantHarnesses: []string{"claude-code"},
 			wantMemory:    "machine",
-			wantReport:    "init: harnesses: claude-code, codex (installed)\ninit: memory.location: machine\n",
+			wantReport:    "init: harnesses: claude-code (installed)\ninit: memory.location: machine\n",
 		},
 		{
-			name:          "no flags and one harness installed",
+			name:          "no flags and only Codex installed enables nothing",
 			installed:     []string{"codex"},
-			wantHarnesses: []string{"codex"},
+			wantHarnesses: []string{},
 			wantMemory:    "machine",
-			wantReport:    "init: harnesses: codex (installed)\ninit: memory.location: machine\n",
+			wantReport:    "init: harnesses: none (no supported harness is installed)\ninit: memory.location: machine\n",
 		},
 		{
 			name:          "no flags and nothing installed gives an empty list and says so",
