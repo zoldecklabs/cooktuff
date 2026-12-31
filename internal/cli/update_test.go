@@ -363,7 +363,7 @@ func TestConfigCommandShowsUpdateCheckOff(t *testing.T) {
 
 	code := cli.Run([]string{"config"}, env, &stdout, &stderr)
 
-	want := "version: 1\nharnesses: none\nmemory.location: machine\nupdate.check: false\n\n" +
+	want := "version: 1\nharnesses: none\nmemory.location: machine\nupdate.check: false\nskills.builtin: true\n\n" +
 		"global config: " + global + "\nproject config: none\n"
 	if code != 0 || stdout.String() != want || stderr.String() != "" {
 		t.Errorf("code = %d, stdout = %q, stderr = %q; want 0, %q, empty", code, stdout.String(), stderr.String(), want)

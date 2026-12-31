@@ -51,7 +51,8 @@ func runSync(args []string, env Env, stdout, stderr io.Writer) int {
 	// The project config is <root>/.cooktuff/config.toml.
 	root := filepath.Dir(filepath.Dir(paths.Project))
 
-	var outputs []generate.Output
+	// The always-on adapters take part whatever harnesses are enabled.
+	adapters := generate.Always()
 	var missing []string
 	var noters []noter
 	for _, name := range cfg.Harnesses {
@@ -63,12 +64,20 @@ func runSync(args []string, env Env, stdout, stderr io.Writer) int {
 		if n, ok := adapter.(noter); ok {
 			noters = append(noters, n)
 		}
+		adapters = append(adapters, adapter)
+	}
+	var outputs []generate.Output
+	wanted := map[string]bool{}
+	for _, adapter := range adapters {
 		outs, err := adapter.Outputs(cfg, root)
 		if err != nil {
-			fmt.Fprintf(stderr, "cooktuff: %s: %v\n", name, err)
+			fmt.Fprintf(stderr, "cooktuff: %s: %v\n", adapter.Name(), err)
 			return exitError
 		}
 		outputs = append(outputs, outs...)
+		for _, out := range outs {
+			wanted[out.Path] = true
+		}
 	}
 
 	actions, err := generate.Sync(root, outputs, generate.Claimed, dryRun)
@@ -91,7 +100,13 @@ func runSync(args []string, env Env, stdout, stderr io.Writer) int {
 		switch a.Op {
 		case generate.OpUnchanged:
 		case generate.OpConflict:
-			fmt.Fprintf(stdout, "%s %s: %s\n", a.Op, target, a.Reason)
+			reason := a.Reason
+			// Advice is about an output that is still wanted. One that is
+			// not is left alone, and the user has nothing to do.
+			if advice := generate.Advice(a.Path); advice != "" && wanted[a.Path] {
+				reason += "; " + advice
+			}
+			fmt.Fprintf(stdout, "%s %s: %s\n", a.Op, target, reason)
 		default:
 			fmt.Fprintf(stdout, "%s %s\n", a.Op, target)
 		}

@@ -15,6 +15,7 @@ cmp stdout $WORK/want/first-sync.txt
 ! stderr .
 linkto .claude/skills ../.agents/skills
 exists .claude/skills/commit/SKILL.md
+exists .claude/skills/cooktuff-memory/SKILL.md
 grep '"\.claude/skills"' .cooktuff/manifest.json
 
 # The second run finds everything in place and rewrites nothing.
@@ -38,6 +39,7 @@ stdout '^version: 1$'
 stdout '^harnesses: claude-code$'
 stdout '^memory\.location: machine$'
 stdout '^update\.check: true$'
+stdout '^skills\.builtin: true$'
 stdout '^global config: .*config\.toml \(not found\)$'
 stdout '^project config: '${CONFIG@R}'$'
 ! stderr .
@@ -57,9 +59,14 @@ harnesses = ["claude-code"]
 [memory]
 # Where project memory is kept. Allowed: "repo" (in this repository), "machine" (on this computer only).
 location = "machine"
+
+[skills]
+# Whether sync writes the skills that cooktuff ships to .agents/skills. Allowed: true, false.
+builtin = true
 -- want/first-sync.txt --
+create .agents/skills/cooktuff-memory/SKILL.md
 create .claude/settings.json /hooks/SessionStart/-
 create .claude/skills
-sync: create 2
+sync: create 3
 -- want/second-sync.txt --
 nothing to do

@@ -112,7 +112,7 @@ func TestInitCommand(t *testing.T) {
 			if code != 0 || stdout != want || stderr != "" {
 				t.Errorf("code = %d, stdout = %q, stderr = %q; want 0, %q, empty", code, stdout, stderr, want)
 			}
-			wantFile, err := config.Render(config.Config{Version: 1, Harnesses: tt.wantHarnesses, Memory: config.Memory{Location: tt.wantMemory}})
+			wantFile, err := config.Render(config.Config{Version: 1, Harnesses: tt.wantHarnesses, Memory: config.Memory{Location: tt.wantMemory}, Skills: config.Skills{Builtin: true}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,9 +121,9 @@ func TestInitCommand(t *testing.T) {
 			}
 			// A global file with other values must not show through.
 			global := config.GlobalFile(env.AppDir)
-			writeFile(t, global, "harnesses = [\"claude-code\", \"codex\"]\n[memory]\nlocation = \"repo\"\n")
+			writeFile(t, global, "harnesses = [\"claude-code\", \"codex\"]\n[memory]\nlocation = \"repo\"\n[skills]\nbuiltin = false\n")
 			got, err := config.Load(config.Paths{Global: global, Project: file})
-			wantCfg := config.Config{Version: 1, Harnesses: tt.wantHarnesses, Memory: config.Memory{Location: tt.wantMemory}, Update: config.Update{Check: true}}
+			wantCfg := config.Config{Version: 1, Harnesses: tt.wantHarnesses, Memory: config.Memory{Location: tt.wantMemory}, Skills: config.Skills{Builtin: true}, Update: config.Update{Check: true}}
 			if err != nil || !reflect.DeepEqual(got, wantCfg) {
 				t.Errorf("Load() = %+v, %v; want %+v, nil", got, err, wantCfg)
 			}

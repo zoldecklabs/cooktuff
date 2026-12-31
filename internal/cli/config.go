@@ -43,7 +43,8 @@ func runConfig(env Env, stdout, stderr io.Writer) int {
 		project = paths.Project
 	}
 
-	fmt.Fprintf(stdout, "version: %d\nharnesses: %s\nmemory.location: %s\nupdate.check: %t\n\n", cfg.Version, harnesses, cfg.Memory.Location, cfg.Update.Check)
+	fmt.Fprintf(stdout, "version: %d\nharnesses: %s\nmemory.location: %s\nupdate.check: %t\nskills.builtin: %t\n\n",
+		cfg.Version, harnesses, cfg.Memory.Location, cfg.Update.Check, cfg.Skills.Builtin)
 	fmt.Fprintf(stdout, "global config: %s\nproject config: %s\n", global, project)
 	return exitOK
 }

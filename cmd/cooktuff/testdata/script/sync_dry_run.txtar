@@ -4,6 +4,7 @@ exec cooktuff sync --dry-run
 cmp stdout $WORK/want/sync.txt
 ! stderr .
 ! exists .claude
+! exists .agents/skills/cooktuff-memory
 ! exists .cooktuff/manifest.json
 
 exitcode 2 cooktuff sync --dry
@@ -19,6 +20,7 @@ name: commit
 description: Write a commit message.
 ---
 -- want/sync.txt --
+create .agents/skills/cooktuff-memory/SKILL.md
 create .claude/settings.json /hooks/SessionStart/-
 create .claude/skills
-sync: create 2
+sync: create 3
