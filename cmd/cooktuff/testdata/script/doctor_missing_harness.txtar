@@ -1,0 +1,18 @@
+# A harness that the config enables but that is not installed fails doctor.
+exitcode 1 cooktuff doctor
+cmpenv stdout $WORK/want/doctor.txt
+! stderr .
+
+exitcode 1 cooktuff doctor --json
+validjson stdout
+stdout '"status": "fail"'
+stdout '"fail": 1'
+
+-- project/.cooktuff/config.toml --
+version = 1
+harnesses = ["codex"]
+-- want/doctor.txt --
+fail  codex: enabled in the config but the program codex is not installed
+      fix: install codex, or remove codex from harnesses in the config
+ok    project config: $CONFIG
+doctor: 1 ok, 0 warn, 1 fail

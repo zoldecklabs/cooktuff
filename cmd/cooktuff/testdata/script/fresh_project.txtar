@@ -1,0 +1,64 @@
+# A new project with shared skills and Claude Code installed.
+[!symlink] skip 'sync links .claude/skills to .agents/skills, which needs symbolic links'
+harness claude
+
+exec cooktuff init
+stdout '^init: created '${CONFIG@R}'$'
+stdout '^init: harnesses: claude-code \(installed\)$'
+stdout '^init: memory\.location: machine$'
+stdout '^init: next: cooktuff sync$'
+! stderr .
+cmp .cooktuff/config.toml $WORK/want/config.toml
+
+exec cooktuff sync
+cmp stdout $WORK/want/first-sync.txt
+! stderr .
+linkto .claude/skills ../.agents/skills
+exists .claude/skills/commit/SKILL.md
+grep '"\.claude/skills"' .cooktuff/manifest.json
+
+# The second run finds everything in place and rewrites nothing.
+cp .cooktuff/manifest.json $WORK/manifest.before
+exec cooktuff sync
+cmp stdout $WORK/want/second-sync.txt
+! stderr .
+cmp .cooktuff/manifest.json $WORK/manifest.before
+linkto .claude/skills ../.agents/skills
+
+exec cooktuff doctor
+stdout '^ok    claude-code: installed at '${CLAUDE@R}'$'
+stdout '^ok    claude-code: version 2\.1\.300 meets every known minimum version$'
+stdout '^ok    project config: '${CONFIG@R}'$'
+stdout '^doctor: 3 ok, 0 warn, 0 fail$'
+! stdout '^(warn|fail)'
+! stderr .
+
+exec cooktuff config
+stdout '^version: 1$'
+stdout '^harnesses: claude-code$'
+stdout '^memory\.location: machine$'
+stdout '^update\.check: true$'
+stdout '^global config: .*config\.toml \(not found\)$'
+stdout '^project config: '${CONFIG@R}'$'
+! stderr .
+
+-- project/.agents/skills/commit/SKILL.md --
+---
+name: commit
+description: Write a commit message.
+---
+-- want/config.toml --
+# Config file version. Allowed: 1.
+version = 1
+
+# Harnesses that cooktuff sets up. Allowed: "claude-code", "codex".
+harnesses = ["claude-code"]
+
+[memory]
+# Where project memory is kept. Allowed: "repo" (in this repository), "machine" (on this computer only).
+location = "machine"
+-- want/first-sync.txt --
+create .claude/skills
+sync: create 1
+-- want/second-sync.txt --
+nothing to do

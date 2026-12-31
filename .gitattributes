@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Test scripts compare program output byte for byte, so they keep LF on Windows.
+*.txtar text eol=lf

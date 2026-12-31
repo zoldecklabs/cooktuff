@@ -1,0 +1,10 @@
+# The second init refuses to replace the config and changes nothing.
+exec cooktuff init
+stdout '^init: harnesses: none \(no supported harness is installed\)$'
+cp .cooktuff/config.toml $WORK/config.before
+
+exitcode 1 cooktuff init --harness codex --memory repo
+stderr '^cooktuff: init: '${CONFIG@R}' already exists, nothing changed$'
+! stdout .
+cmp .cooktuff/config.toml $WORK/config.before
+! exists .cooktuff/manifest.json

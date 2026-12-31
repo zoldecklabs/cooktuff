@@ -1,0 +1,29 @@
+# .claude/skills is the user's own folder: sync reports it and leaves it alone.
+exitcode 1 cooktuff sync
+cmp stdout $WORK/want/sync.txt
+! stderr .
+cmp .claude/skills/mine/SKILL.md $WORK/want/SKILL.md
+! linkto .claude/skills ../.agents/skills
+! exists .cooktuff/manifest.json
+
+-- project/.cooktuff/config.toml --
+version = 1
+harnesses = ["claude-code"]
+-- project/.agents/skills/commit/SKILL.md --
+---
+name: commit
+description: Write a commit message.
+---
+-- project/.claude/skills/mine/SKILL.md --
+---
+name: mine
+description: A skill the user wrote by hand.
+---
+-- want/SKILL.md --
+---
+name: mine
+description: A skill the user wrote by hand.
+---
+-- want/sync.txt --
+conflict .claude/skills: exists and was not created by cooktuff
+sync: conflict 1

@@ -3,10 +3,12 @@ package cli_test
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -125,11 +127,17 @@ func TestInitCommand(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, wantCfg) {
 				t.Errorf("Load() = %+v, %v; want %+v, nil", got, err, wantCfg)
 			}
-			if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o644 {
-				t.Errorf("config file mode = %v, %v; want 0644", info.Mode().Perm(), err)
+			// Windows does not keep permission bits: a writable file is
+			// always 0666 and a folder 0777.
+			fileMode, dirMode := fs.FileMode(0o644), fs.FileMode(0o755)
+			if runtime.GOOS == "windows" {
+				fileMode, dirMode = 0o666, 0o777
 			}
-			if info, err := os.Stat(filepath.Dir(file)); err != nil || info.Mode().Perm() != 0o755 {
-				t.Errorf(".cooktuff mode = %v, %v; want 0755", info.Mode().Perm(), err)
+			if info, err := os.Stat(file); err != nil || info.Mode().Perm() != fileMode {
+				t.Errorf("config file mode = %v, %v; want %v", info.Mode().Perm(), err, fileMode)
+			}
+			if info, err := os.Stat(filepath.Dir(file)); err != nil || info.Mode().Perm() != dirMode {
+				t.Errorf(".cooktuff mode = %v, %v; want %v", info.Mode().Perm(), err, dirMode)
 			}
 		})
 	}
